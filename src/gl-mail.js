@@ -49,7 +49,7 @@ async function logMail(env, row) {
 }
 
 // Send one email; never throws (an email failure must not break an RSVP).
-async function send(env, { to, fromHandle, fromName, subject, body, raw, kind, event_id, org_id, unsubscribe }) {
+async function send(env, { to, fromHandle, fromName, subject, body, raw, kind, event_id, org_id, unsubscribe, replyTo }) {
   if (!mailEnabled(env)) return false;
   const msg = {
     to,
@@ -58,6 +58,7 @@ async function send(env, { to, fromHandle, fromName, subject, body, raw, kind, e
     html: raw ? raw.html : layout(body),
     text: raw ? raw.text : textOf(body)
   };
+  if (replyTo) msg.replyTo = replyTo;
   if (unsubscribe) msg.headers = { 'List-Unsubscribe': `<${unsubscribe}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' };
   try {
     let r;
@@ -167,7 +168,7 @@ export async function mailMessage(env, { event, org, guest, subject, text, photo
   const foot = `You receive this because you are on the guestlist of ${event.title}.\nYour invitation: ${link}\n(Reply STOP and we won't write again.)`;
   const img = photo && /^\/api\/img\/[a-z0-9]+$/.test(photo) ? `<br><br><img src="${appUrl(env)}${photo}" alt="" style="max-width:100%;height:auto">` : '';
   return send(env, {
-    to: guest.email, fromHandle: org.handle, fromName: org.name, kind: 'message', event_id: event.id, org_id: org.id,
+    to: guest.email, fromHandle: org.handle, fromName: org.name, kind: 'message', event_id: event.id, org_id: org.id, replyTo: org.email || undefined,
     subject,
     raw: {
       html: `<div>${linkHtml(text)}${img}</div><br><div style="color:#888;font-size:12px">--<br>${linkHtml(foot)}</div>`,
