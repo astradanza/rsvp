@@ -164,7 +164,7 @@ const linkText = (t) => String(t).replace(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\
 export async function mailMessage(env, { event, org, guest, subject, text, photo }) {
   // A plain, ordinary-looking email: the organizer's words (and a photo), nothing else designed around them
   const link = `${appUrl(env)}${evPath(org.handle, event)}` + (guest.token ? `?t=${encodeURIComponent(guest.token)}` : '');
-  const foot = `You receive this because you are on the guestlist of ${event.title}.\nYour invitation: ${link}`;
+  const foot = `You receive this because you are on the guestlist of ${event.title}.\nYour invitation: ${link}\n(Reply STOP and we won't write again.)`;
   const img = photo && /^\/api\/img\/[a-z0-9]+$/.test(photo) ? `<br><br><img src="${appUrl(env)}${photo}" alt="" style="max-width:100%;height:auto">` : '';
   return send(env, {
     to: guest.email, fromHandle: org.handle, fromName: org.name, kind: 'message', event_id: event.id, org_id: org.id,
