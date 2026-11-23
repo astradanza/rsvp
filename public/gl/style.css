@@ -356,3 +356,6 @@ body[data-theme] label.tix-special>span.ts-main,body[data-theme] label.tix-speci
 .vbar .vn{font-family:var(--text);font-size:10px;color:var(--muted);line-height:1}
 .vbar .vd{font-family:var(--text);font-size:10px;color:var(--faint);line-height:1}
 .vline{display:block;height:3px;background:var(--accent);margin-top:6px;min-width:2px}
+.checks{display:flex;flex-direction:column;gap:10px}
+.seg.wrap label span{font-size:15px;padding:9px 4px}
+.btn.focus{outline:2px solid var(--ink);outline-offset:3px}

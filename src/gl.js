@@ -4,7 +4,7 @@
 // can opt in to the organizer's next invitations and keep a guest account to receive them here.
 // Own tables (gl_*), own sessions, own static app (public/gl/).
 
-import { mailEnabled, mailRsvp, mailConfirmed, mailMessage, mailReset, mailAdmin, adminRecap, mailTickets, mailPass, sendDigests, prefsFor } from './gl-mail.js';
+import { mailEnabled, mailRsvp, mailConfirmed, mailMessage, mailReset, mailAdmin, adminRecap, mailTickets, mailPass, sendDigests, prefsFor, mailBetaApproved } from './gl-mail.js';
 import { migrateV1 } from './gl-migrate.js';
 import { vapidKeys, validSubscription, pushTo } from './gl-push.js';
 
@@ -27,6 +27,10 @@ function themeOf(theme, custom) { return theme === 'custom' && custom ? 'custom'
 const RESERVED = new Set(['api', 'e', 'i', 'new', 'login', 'signup', 'logout', 'account', 'community', 'me', 'img', 'app', 'style', 'favicon', 'prefs',
   'admin', 'settings', 'help', 'about', 'terms', 'privacy', 'www', 'list', 'rsvp', 'events', 'event', 'invite', 'join', 'guest', 'guests', 'forgot', 'reset', 'password', 'news', 'feed', 'tickets', 'scan', 't', 'pass']);
 const ADMINS = new Set(['astradanza']);
+// Beta features (paid tickets…): the rsvp.fm team's own account, and hosts approved after asking
+const BETA_Q = { events: ['1–3', '4–10', '11–25', '25+'], guests: ['Under 100', '100–300', '300–1000', '1000+'],
+  interests: { tickets: 'Paid tickets', scanner: 'Door scanner', invites: 'Invitation links', referrals: 'Referral links' } };
+const isBeta = (o) => !!o && (ADMINS.has(o.handle) || Number(o.beta) === 1);
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{1,29}$/;
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -173,7 +177,8 @@ async function ensureSchema(env) {
   await addColumns(env, 'gl_orgs', [
     ['handle', 'TEXT'], ['bio', "TEXT NOT NULL DEFAULT ''"], ['logo', "TEXT NOT NULL DEFAULT ''"],
     ['theme', "TEXT NOT NULL DEFAULT 'creme'"], ['visibility', "TEXT NOT NULL DEFAULT 'public'"], ['join_mode', "TEXT NOT NULL DEFAULT 'open'"], ['invite_token', 'TEXT'],
-    ['custom_theme', "TEXT NOT NULL DEFAULT ''"], ['v1_user_id', 'INTEGER']
+    ['custom_theme', "TEXT NOT NULL DEFAULT ''"], ['v1_user_id', 'INTEGER'],
+    ['beta', 'INTEGER NOT NULL DEFAULT 0'], ['beta_req', "TEXT NOT NULL DEFAULT ''"], ['beta_req_at', "TEXT NOT NULL DEFAULT ''"], ['beta_token', "TEXT NOT NULL DEFAULT ''"]
   ]);
   await addColumns(env, 'gl_guests', [['consent', 'INTEGER NOT NULL DEFAULT 0'], ['names', "TEXT NOT NULL DEFAULT ''"], ['invite_code', 'TEXT'], ['msg_at', "TEXT NOT NULL DEFAULT ''"], ['via', 'INTEGER'], ['ref', "TEXT NOT NULL DEFAULT ''"], ['emails', "TEXT NOT NULL DEFAULT ''"], ['pass_sent', "TEXT NOT NULL DEFAULT ''"]]);
   await addColumns(env, 'gl_tickets', [['email', "TEXT NOT NULL DEFAULT ''"], ['guest_id', 'INTEGER']]);
@@ -273,7 +278,7 @@ async function startPersonSession(env, personId, url) {
 // ---------- shapes ----------
 const orgShape = (o) => ({
   name: o.name, kind: o.kind, email: o.email, handle: o.handle, bio: o.bio || '', logo: o.logo || '',
-  theme: themeOf(o.theme, customOf(o)), custom: customOf(o), visibility: o.visibility || 'public', join: o.join_mode === 'approval' ? 'approval' : 'open', beta: ADMINS.has(o.handle), invite_token: o.invite_token
+  theme: themeOf(o.theme, customOf(o)), custom: customOf(o), visibility: o.visibility || 'public', join: o.join_mode === 'approval' ? 'approval' : 'open', beta: isBeta(o), beta_requested: !!o.beta_req_at, invite_token: o.invite_token
 });
 const publicOrg = (o) => ({ name: o.name, kind: o.kind, handle: o.handle, bio: o.bio || '', logo: o.logo || '', theme: themeOf(o.theme, customOf(o)), custom: customOf(o), visibility: o.visibility || 'public', join: o.join_mode === 'approval' ? 'approval' : 'open' });
 const personShape = (p) => ({ name: p.name, email: p.email });
@@ -347,6 +352,7 @@ async function followUp(env, event, org, guest) {
   if (!g || g.status !== 'confirmed' || g.msg_at === event.msg_at) return;
   const r = await env.DB.prepare(`UPDATE gl_guests SET msg_at = ? WHERE id = ? AND msg_at != ?`).bind(event.msg_at, g.id, event.msg_at).run();
   if (!r.meta.changes) return;
+  if ((await memberOf(env, event.org_id, g.email)) === 'left') return;
   await mailMessage(env, { event, org, guest: g, subject: event.msg_subject, text: event.msg_text, photo: event.msg_photo || '' });
   await pushTo(env, g.email, { title: event.msg_subject, body: event.msg_text.slice(0, 140), url: (event.slug && org.handle ? '/' + org.handle + '/' + event.slug : '/' + event.id) + '?t=' + encodeURIComponent(g.token), tag: 'msg-' + event.id });
 }
@@ -358,7 +364,7 @@ async function ownEvent(env, org, id) {
 }
 // Add someone to an organizer's community. A member stays a member; consent only goes up unless they say no.
 // A host can ask to confirm everyone who joins (join_mode 'approval'): joining then makes a request, except through the host's own invitation links (invited).
-async function upsertContact(env, orgId, { email, name, status, consent, source, note, invited }) {
+async function upsertContact(env, orgId, { email, name, status, consent, source, note, invited, rejoin }) {
   if (status === 'member' && !invited) {
     const o = await env.DB.prepare('SELECT join_mode FROM gl_orgs WHERE id = ?').bind(orgId).first();
     if (o && o.join_mode === 'approval') status = 'requested';
@@ -369,6 +375,8 @@ async function upsertContact(env, orgId, { email, name, status, consent, source,
       .bind(orgId, email, name || '', status, consent ? 1 : 0, source || '', note || '').run();
     return status;
   }
+  // Someone who left the community stays out (an RSVP does not bring them back), unless they join again themselves
+  if (prev.status === 'left' && !rejoin) return 'left';
   const next = prev.status === 'member' ? 'member' : status === 'member' ? 'member' : prev.status === 'declined' && status === 'requested' ? 'declined' : status;
   await env.DB.prepare(`UPDATE gl_contacts SET name = COALESCE(NULLIF(?, ''), name), status = ?, consent = ?, note = CASE WHEN ? != '' THEN ? ELSE note END, updated_at = datetime('now') WHERE id = ?`)
     .bind(name || '', next, consent === undefined ? prev.consent : consent ? 1 : 0, note || '', note || '', prev.id).run();
@@ -398,7 +406,7 @@ async function memberOf(env, orgId, email) {
 // ---------- API ----------
 // ---------- tickets (beta, Astradanza only): Stripe Checkout (Apple Pay, cards), QR codes, door check-in ----------
 const TIX_CURRENCIES = ['mxn', 'eur', 'usd', 'gbp'];
-const tixBeta = (o) => !!o && ADMINS.has(o.handle);
+const tixBeta = isBeta;
 const money = (cents, cur) => {
   try { return new Intl.NumberFormat('en', { style: 'currency', currency: cur.toUpperCase() }).format(cents / 100); } catch { return (cents / 100).toFixed(2) + ' ' + cur.toUpperCase(); }
 };
@@ -559,8 +567,8 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
   }
   // Checkout: one ticket type, a quantity; Stripe's page takes Apple Pay, Google Pay and cards
   if (seg[0] === 'p' && seg[1] && seg[2] === 'checkout' && method === 'POST') {
-    const e = await env.DB.prepare('SELECT e.*, o.handle AS org_handle, o.name AS org_name FROM gl_events e JOIN gl_orgs o ON o.id = e.org_id WHERE e.id = ?').bind(seg[1]).first();
-    if (!e || !ADMINS.has(e.org_handle)) fail(404, 'That event does not exist.');
+    const e = await env.DB.prepare('SELECT e.*, o.handle AS org_handle, o.name AS org_name, o.beta AS org_beta FROM gl_events e JOIN gl_orgs o ON o.id = e.org_id WHERE e.id = ?').bind(seg[1]).first();
+    if (!e || !isBeta({ handle: e.org_handle, beta: e.org_beta })) fail(404, 'That event does not exist.');
     const b = await body(request);
     const name = str(b.name, 80), email = str(b.email, 160).toLowerCase(), qty = Math.max(1, Math.min(10, parseInt(b.qty, 10) || 1));
     if (!name) fail(400, 'Enter your name.');
@@ -825,6 +833,54 @@ async function api(request, env, url, ctx) {
   }
   // Every account signed in on this device: organizer accounts, and the guest profile
   // Admin: every host account as CSV (only for the rsvp.fm team's own account)
+  // Beta features: a host asks (a few questions), the rsvp.fm team gets an email and decides by hand
+  if (path === '/api/beta/request' && method === 'POST') {
+    if (!org) fail(401, 'Log in first.');
+    if (isBeta(org)) return json({ org: orgShape(org) });
+    const b = await body(request);
+    const pick = (v, list) => (list.includes(String(v)) ? String(v) : '');
+    const a = {
+      events: pick(b.events, BETA_Q.events), guests: pick(b.guests, BETA_Q.guests), sells: pick(b.sells, ['no', 'yes']),
+      sells_with: str(b.sells_with, 120), link: str(b.link, 200),
+      interests: (Array.isArray(b.interests) ? b.interests : []).map(String).filter((x) => Object.keys(BETA_Q.interests).includes(x))
+    };
+    if (!a.events || !a.guests || !a.sells) fail(400, 'Answer the first three questions.');
+    if (a.link.length < 3) fail(400, 'Add your Instagram or website.');
+    const token = code(24);
+    const row = await env.DB.prepare(`UPDATE gl_orgs SET beta_req = ?, beta_req_at = datetime('now'), beta_token = ? WHERE id = ? RETURNING *`).bind(JSON.stringify(a), token, org.id).first();
+    const base = url.origin;
+    const decide = (d) => `${base}/account/beta/decide?o=${org.id}&k=${token}&d=${d}`;
+    const link = /^https?:\/\//.test(a.link) ? a.link : /^@?[\w.]+$/.test(a.link) ? 'https://instagram.com/' + a.link.replace(/^@/, '') : a.link;
+    const text = [
+      `${org.name} (@${org.handle}) asks for the beta features.`, '',
+      `Events per year: ${a.events}`,
+      `Guests per event: ${a.guests}`,
+      `Sells tickets today: ${a.sells === 'yes' ? 'yes' + (a.sells_with ? ', with ' + a.sells_with : '') : 'no, free guestlist'}`,
+      `Interested in: ${a.interests.length ? a.interests.map((x) => BETA_Q.interests[x]).join(', ') : '—'}`,
+      `Instagram / website: ${link}`, '',
+      `Their page: ${base}/${org.handle}`,
+      `Account email: ${org.email}`, '',
+      `Approve: ${decide('approve')}`,
+      `Decline: ${decide('decline')}`, '',
+      `Reply to this email to write to them.`
+    ].join('\n');
+    await later(mailAdmin(env, `Beta request · ${org.name} (@${org.handle})`, text, org.email));
+    return json({ org: orgShape(row) });
+  }
+  if (path === '/api/beta/decide') {
+    const o = await env.DB.prepare('SELECT * FROM gl_orgs WHERE id = ?').bind(Number(url.searchParams.get('o'))).first();
+    const k = url.searchParams.get('k') || '';
+    if (!o || !o.beta_token || k.length < 20 || o.beta_token !== k) fail(404, 'This link is not valid anymore.');
+    let a = {}; try { a = JSON.parse(o.beta_req || '{}'); } catch {}
+    if (method === 'POST') {
+      const b = await body(request);
+      const ok = b.decision === 'approve';
+      await env.DB.prepare('UPDATE gl_orgs SET beta = ? WHERE id = ?').bind(ok ? 1 : -1, o.id).run();
+      if (ok && Number(o.beta) !== 1) await later(mailBetaApproved(env, o));
+      return json({ beta: ok ? 1 : -1 });
+    }
+    return json({ name: o.name, handle: o.handle, email: o.email, beta: Number(o.beta) || 0, requested_at: o.beta_req_at, answers: a, interests: BETA_Q.interests });
+  }
   if (path === '/api/admin/hosts.csv' && method === 'GET') {
     if (!org || !ADMINS.has(org.handle)) fail(404, 'Not found.');
     const rows = (await env.DB.prepare(`SELECT o.id, o.name, o.handle, o.email, o.visibility, o.created_at,
@@ -1074,7 +1130,7 @@ async function api(request, env, url, ctx) {
         .bind(e.id, text, photo, b.guests_only ? 1 : 0, b.email ? 1 : 0).first();
       let sent = 0;
       if (b.email) {
-        const guests = (await env.DB.prepare(`SELECT * FROM gl_guests WHERE event_id = ? AND status = 'confirmed'`).bind(e.id).all()).results;
+        const guests = (await env.DB.prepare(`SELECT * FROM gl_guests WHERE event_id = ? AND status = 'confirmed' AND email NOT IN (SELECT email FROM gl_contacts WHERE org_id = ? AND status = 'left')`).bind(e.id, e.org_id).all()).results;
         const at = new Date().toISOString();
         await env.DB.prepare('UPDATE gl_events SET msg_subject = ?, msg_text = ?, msg_photo = ?, msg_at = ?, msg_auto = ? WHERE id = ?').bind(subject, text, photo, at, b.auto ? 1 : 0, e.id).run();
         if (guests.length) await env.DB.batch(guests.map((g) => env.DB.prepare('UPDATE gl_guests SET msg_at = ? WHERE id = ?').bind(at, g.id)));
@@ -1113,7 +1169,7 @@ async function api(request, env, url, ctx) {
         await mailMessage(env, { event: e, org, guest: { email: to, token: '' }, subject: '[Test] ' + subject, text });
         return json({ test: to });
       }
-      const guests = (await env.DB.prepare(`SELECT * FROM gl_guests WHERE event_id = ? AND status ${b.audience === 'all' ? "!= 'declined'" : "= 'confirmed'"}`).bind(e.id).all()).results;
+      const guests = (await env.DB.prepare(`SELECT * FROM gl_guests WHERE event_id = ? AND status ${b.audience === 'all' ? "!= 'declined'" : "= 'confirmed'"} AND email NOT IN (SELECT email FROM gl_contacts WHERE org_id = ? AND status = 'left')`).bind(e.id, e.org_id).all()).results;
       if (!guests.length) fail(400, 'No one to write to yet.');
       const at = new Date().toISOString();
       await env.DB.prepare('UPDATE gl_events SET msg_subject = ?, msg_text = ?, msg_at = ?, msg_auto = ? WHERE id = ?').bind(subject, text, at, b.auto ? 1 : 0, e.id).run();
@@ -1260,7 +1316,7 @@ async function api(request, env, url, ctx) {
        ORDER BY CASE WHEN e.starts_at = '' THEN 1 ELSE 0 END, e.starts_at LIMIT 60`
     ).bind(person.email).all()).results;
     const pages = (await env.DB.prepare(
-      `SELECT o.*, c.status AS my_status FROM gl_contacts c JOIN gl_orgs o ON o.id = c.org_id WHERE c.email = ? AND c.status != 'declined' ORDER BY o.name`
+      `SELECT o.*, c.status AS my_status FROM gl_contacts c JOIN gl_orgs o ON o.id = c.org_id WHERE c.email = ? AND c.status NOT IN ('declined', 'left') ORDER BY o.name`
     ).bind(person.email).all()).results;
     // News from their pages, and the public listing: upcoming public events of public pages they are not already invited to
     const posts = (await env.DB.prepare(`SELECT p.*, o.name AS org_name, o.handle AS org_handle, o.logo AS org_logo FROM gl_posts p JOIN gl_orgs o ON o.id = p.org_id
@@ -1288,13 +1344,29 @@ async function api(request, env, url, ctx) {
     if (seg.length === 2 && method === 'GET') {
       const inviteOk = !!url.searchParams.get('i') && url.searchParams.get('i') === o.invite_token;
       let mine = person ? await memberOf(env, o.id, person.email) : null;
-      if (inviteOk && person && mine !== 'member') { await upsertContact(env, o.id, { email: person.email, name: person.name, status: 'member', consent: true, source: 'invitation link', invited: true }); mine = 'member'; }
+      if (inviteOk && person && mine !== 'member' && mine !== 'left') { await upsertContact(env, o.id, { email: person.email, name: person.name, status: 'member', consent: true, source: 'invitation link', invited: true }); mine = 'member'; }
       const isOwner = !!org && org.id === o.id;
       const access = o.visibility === 'public' || inviteOk || isOwner || mine === 'member';
       const events = access ? (await env.DB.prepare(`SELECT * FROM gl_events e WHERE e.org_id = ? AND (e.listed = 1 OR ${isOwner ? 1 : 0}) AND ${UPCOMING} ORDER BY CASE WHEN e.starts_at = '' THEN 1 ELSE 0 END, e.starts_at`).bind(o.id).all()).results.map(eventShape) : [];
       const insider = isOwner || mine === 'member';
       const posts = insider ? await postsWith(env, (await env.DB.prepare('SELECT * FROM gl_posts WHERE org_id = ? ORDER BY id DESC LIMIT 30').bind(o.id).all()).results, { person, org }) : [];
       return json({ org: publicOrg(o), access, invited: inviteOk, is_owner: isOwner, my_status: mine, events, posts, has_news: !insider && !!(await env.DB.prepare('SELECT 1 FROM gl_posts WHERE org_id = ? LIMIT 1').bind(o.id).first()) });
+    }
+    // Leave the community: no more invitations, news or messages from this page (signed in, or with the link of an email)
+    if (seg[2] === 'leave' && method === 'POST') {
+      const b = await body(request);
+      let email = person ? person.email : '';
+      if (b.e && b.k) {
+        const p = await env.DB.prepare('SELECT * FROM gl_prefs WHERE email = ? AND token = ?').bind(str(b.e, 160).toLowerCase(), String(b.k)).first();
+        if (!p) fail(403, 'This link is not valid anymore.');
+        email = p.email;
+      }
+      if (!email) fail(401, 'Log in first.');
+      const c = await env.DB.prepare('SELECT id FROM gl_contacts WHERE org_id = ? AND email = ?').bind(o.id, email).first();
+      if (c) await env.DB.prepare(`UPDATE gl_contacts SET status = 'left', consent = 0, updated_at = datetime('now') WHERE id = ?`).bind(c.id).run();
+      else await env.DB.prepare(`INSERT INTO gl_contacts (org_id, email, status, consent, source) VALUES (?, ?, 'left', 0, 'left')`).bind(o.id, email).run();
+      await env.DB.prepare(`UPDATE gl_guests SET consent = 0 WHERE email = ? AND event_id IN (SELECT id FROM gl_events WHERE org_id = ?)`).bind(email, o.id).run();
+      return json({ ok: true, org: publicOrg(o) });
     }
     // Keep me posted (public page or invitation link) / Request an invitation (private page)
     if (seg[2] === 'join' && method === 'POST') {
@@ -1309,7 +1381,7 @@ async function api(request, env, url, ctx) {
       const open = o.visibility === 'public' || inviteOk;
       const status = await upsertContact(env, o.id, {
         email, name, status: open ? 'member' : 'requested', consent: true,
-        source: open ? (inviteOk ? 'invitation link' : 'page') : 'request', note: str(b.note, 300), invited: inviteOk
+        source: open ? (inviteOk ? 'invitation link' : 'page') : 'request', note: str(b.note, 300), invited: inviteOk, rejoin: true
       });
       const headers = {};
       let created = null;
@@ -1327,7 +1399,7 @@ async function api(request, env, url, ctx) {
 
   // --- public: an event page ---
   if (seg[0] === 'p' && seg[1]) {
-    const e = await env.DB.prepare('SELECT e.*, o.name AS org_name, o.kind AS org_kind, o.handle AS org_handle, o.logo AS org_logo, o.theme AS org_theme, o.custom_theme AS org_custom_theme, o.visibility AS org_visibility, o.join_mode AS org_join FROM gl_events e JOIN gl_orgs o ON o.id = e.org_id WHERE e.id = ?').bind(String(seg[1])).first();
+    const e = await env.DB.prepare('SELECT e.*, o.name AS org_name, o.kind AS org_kind, o.handle AS org_handle, o.logo AS org_logo, o.theme AS org_theme, o.custom_theme AS org_custom_theme, o.visibility AS org_visibility, o.join_mode AS org_join, o.beta AS org_beta FROM gl_events e JOIN gl_orgs o ON o.id = e.org_id WHERE e.id = ?').bind(String(seg[1])).first();
     if (!e) fail(404, 'This guestlist does not exist.');
     const shape = { ...eventShape(e), host: { name: e.org_name, kind: e.org_kind, handle: e.org_handle, logo: e.org_logo || '', theme: themeOf(e.org_theme, customOf(e)), custom: customOf(e), visibility: e.org_visibility, join: e.org_join === 'approval' ? 'approval' : 'open' } };
     delete shape.auto_confirm;
@@ -1363,7 +1435,7 @@ async function api(request, env, url, ctx) {
       }
       const insider = (mine && mine.status === 'confirmed') || (org && org.id === e.org_id);
       const updates = (await env.DB.prepare(`SELECT * FROM gl_updates WHERE event_id = ? ${insider ? '' : 'AND guests_only = 0'} ORDER BY id DESC LIMIT 50`).bind(e.id).all()).results;
-      const tickets = ADMINS.has(e.org_handle) ? (await eventTickets(env, e, url.searchParams.get('k'))).filter((t) => t.active || e.tix_releases).map((t) => ({ ...t, sold: undefined, capacity: undefined, access_code: undefined })) : [];
+      const tickets = isBeta({ handle: e.org_handle, beta: e.org_beta }) ? (await eventTickets(env, e, url.searchParams.get('k'))).filter((t) => t.active || e.tix_releases).map((t) => ({ ...t, sold: undefined, capacity: undefined, access_code: undefined })) : [];
       return json({
         event: { ...shape, updates: updates.map(updateShape), tickets }, invite,
         mine: mine ? { name: mine.name, email: mine.email, plus: mine.plus, names: namesOf(mine), emails: String(mine.emails || '').split('\n').map((x) => x.trim()),
@@ -1379,7 +1451,7 @@ async function api(request, env, url, ctx) {
       if (!g && person) g = await env.DB.prepare('SELECT * FROM gl_guests WHERE event_id = ? AND email = ?').bind(e.id, person.email).first();
       if (!g) fail(403, 'RSVP first.');
       await env.DB.prepare('UPDATE gl_guests SET consent = 1 WHERE id = ?').bind(g.id).run();
-      const joined = await upsertContact(env, e.org_id, { email: g.email, name: g.name, status: 'member', consent: true, source: 'rsvp · ' + e.title.slice(0, 60) });
+      const joined = await upsertContact(env, e.org_id, { email: g.email, name: g.name, status: 'member', consent: true, source: 'rsvp · ' + e.title.slice(0, 60), rejoin: true });
       const headers = {};
       let created = null;
       if (!person && b.password) {

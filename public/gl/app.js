@@ -508,6 +508,8 @@
       var h = '<div class="stack lg"><h1>Community</h1>' +
         '<div class="stats"><div class="stat"><b>' + mem.length + '</b><span>Members</span></div><div class="stat"><b>' + mem.filter(function (c) { return c.consent; }).length + '</b><span>Keep me posted</span></div>' +
         '<div class="stat"><b>' + req.length + '</b><span>Requests</span></div></div>';
+      var gone = j.contacts.filter(function (c) { return c.status === 'left'; }).length;
+      if (gone) h += '<p class="quiet small">' + gone + (gone === 1 ? ' person' : ' people') + ' left your community: they no longer receive your invitations, news or messages.</p>';
       if (req.length) {
         h += '<div class="stack"><h3>Invitation requests</h3><div class="list">' + req.map(function (c) {
           return '<div class="guest"><span class="n">' + esc(c.name || c.email) + '</span><span class="s"><button class="btn small" data-act="member" data-id="' + c.id + '" data-to="member">Accept</button><button class="link small" data-act="member" data-id="' + c.id + '" data-to="declined">Decline</button></span>' +
@@ -524,6 +526,63 @@
     }).catch(showError);
   }
 
+  // ---------- organizer: beta features ----------
+  function betaBox() {
+    if (org.beta_requested) return '<div class="box"><span class="sc">Beta</span><p class="quiet small">Request sent. We read every one and get back to you by email.</p></div>';
+    return '<div class="box"><span class="sc">Beta</span><p class="quiet small">Paid tickets with Apple Pay, QR codes and a door scanner, in beta with a few hosts.</p>' +
+      '<div class="acts"><a class="btn small line" href="/account/beta">Request access to the beta features</a></div></div>';
+  }
+  var BETA = { events: ['1–3', '4–10', '11–25', '25+'], guests: ['Under 100', '100–300', '300–1000', '1000+'],
+    interests: [['tickets', 'Paid tickets'], ['scanner', 'Door scanner'], ['invites', 'Invitation links'], ['referrals', 'Referral links']] };
+  function segOf(name, list) {
+    return '<div class="seg wrap">' + list.map(function (v) { return '<label><input type="radio" name="' + name + '" value="' + esc(v) + '" required><span>' + esc(v) + '</span></label>'; }).join('') + '</div>';
+  }
+  function viewBeta() {
+    if (!org) return go('/login?next=/account/beta', true);
+    header(); setNav('events');
+    if (org.beta) { main.innerHTML = '<div class="stack lg"><h1>Beta</h1><p class="quiet">The beta features are on for your page. Open an event to add tickets.</p><p><a class="btn" href="/">Your events</a></p></div>'; return; }
+    if (org.beta_requested) { main.innerHTML = '<div class="stack lg"><h1>Beta</h1><p class="quiet">Request sent. We read every one and get back to you by email at ' + esc(org.email) + '.</p><p><a class="btn line" href="/">Back to your events</a></p></div>'; return; }
+    main.innerHTML = '<div class="stack lg"><div class="stack"><p class="sc">Beta</p><h1>Request access</h1><p class="quiet">Paid tickets, QR codes and the door scanner are open to a few hosts for now. Tell us about your events: we answer every request by email.</p></div>' +
+      '<form id="f-beta" class="stack">' +
+      '<div class="stack" style="gap:8px"><span class="sc" style="font-size:13px">How many events do you run per year?</span>' + segOf('events', BETA.events) + '</div>' +
+      '<div class="stack" style="gap:8px"><span class="sc" style="font-size:13px">Guests per event, roughly</span>' + segOf('guests', BETA.guests) + '</div>' +
+      '<div class="stack" style="gap:8px"><span class="sc" style="font-size:13px">Do you sell tickets today?</span><div class="seg">' +
+      '<label><input type="radio" name="sells" value="no" required><span>No, free guestlist</span></label><label><input type="radio" name="sells" value="yes"><span>Yes</span></label></div>' +
+      '<label id="sells-with" hidden><span>With what?</span><input name="sells_with" maxlength="120" placeholder="Eventbrite, RA, DICE, Passline…"></label></div>' +
+      '<div class="stack" style="gap:8px"><span class="sc" style="font-size:13px">What would you use?</span><div class="checks">' +
+      BETA.interests.map(function (x) { return '<label class="check"><input type="checkbox" name="int_' + x[0] + '"><span>' + esc(x[1]) + '</span></label>'; }).join('') + '</div></div>' +
+      '<label><span>Instagram or website</span><input name="link" maxlength="200" required autocapitalize="none" placeholder="@yourpage or https://…"></label>' +
+      '<p class="err" hidden></p><button class="btn" type="submit">Send my request</button></form></div>';
+    var f = document.getElementById('f-beta');
+    f.addEventListener('change', function () { var y = f.querySelector('input[name=sells][value=yes]'); document.getElementById('sells-with').hidden = !(y && y.checked); });
+  }
+  function viewBetaDecide() {
+    header(); loading();
+    var q = new URLSearchParams(location.search), qs = '?o=' + encodeURIComponent(q.get('o') || '') + '&k=' + encodeURIComponent(q.get('k') || '');
+    api('GET', '/beta/decide' + qs).then(function (j) {
+      var a = j.answers || {}, names = {}; Object.keys(j.interests || {}).forEach(function (k) { names[k] = j.interests[k]; });
+      var row = function (k, v) { return '<div class="guest"><span class="n">' + esc(k) + '</span><span class="e">' + esc(v || '—') + '</span></div>'; };
+      var state = j.beta === 1 ? 'Approved' : j.beta === -1 ? 'Declined' : 'Waiting';
+      main.innerHTML = '<div class="stack lg"><div class="stack"><p class="sc">Beta request · ' + esc(state) + '</p><h1>' + esc(j.name) + '</h1><p class="quiet small"><a href="/' + esc(j.handle) + '">@' + esc(j.handle) + '</a> · ' + esc(j.email) + '</p></div>' +
+        '<div class="list">' + row('Events per year', a.events) + row('Guests per event', a.guests) + row('Sells tickets today', a.sells === 'yes' ? 'Yes' + (a.sells_with ? ', with ' + a.sells_with : '') : 'No, free guestlist') +
+        row('Interested in', (a.interests || []).map(function (x) { return names[x] || x; }).join(', ')) + row('Instagram / website', a.link) + '</div>' +
+        '<div class="acts"><button class="btn" data-act="betadecide" data-id="approve"' + (j.beta === 1 ? ' disabled' : '') + '>Approve</button><button class="btn line" data-act="betadecide" data-id="decline"' + (j.beta === -1 ? ' disabled' : '') + '>Decline</button></div>' +
+        '<p class="quiet small">Approve turns the beta on for their page and sends them a "You\'re in" email. Decline sends nothing.</p></div>';
+      var want = q.get('d'); var wb = want && main.querySelector('[data-act=betadecide][data-id=' + want + ']'); if (wb && !wb.disabled) wb.classList.add('focus');
+      viewBetaDecide.qs = qs;
+    }).catch(showError);
+  }
+  function viewLeave(handle) {
+    header('guest'); loading();
+    var q = new URLSearchParams(location.search);
+    api('GET', '/o/' + handle).then(function (j) {
+      var o = j.org;
+      main.innerHTML = '<div class="stack lg center"><div class="stack center">' + logoImg(o.logo) + '<h1>Leave ' + esc(o.name) + '\'s community?</h1>' +
+        '<p class="quiet">' + esc(q.get('e') || '') + (q.get('e') ? ' will' : 'You will') + ' stop receiving ' + esc(o.name) + '\'s invitations, news and messages. Tickets you bought and passes still reach you.</p></div>' +
+        '<div class="acts" style="justify-content:center"><button class="btn" data-act="leave" data-id="' + esc(o.handle) + '">Leave community</button><a class="btn line" href="/' + esc(o.handle) + '">Stay</a></div></div>';
+    }).catch(function (e) { showError(e); });
+  }
+
   // ---------- organizer: events ----------
   function viewEvents() {
     header(); setNav('events'); loading();
@@ -538,6 +597,7 @@
         }).join('') + '</div>';
       }
       h += '<p class="quiet small">Your page: <a href="/' + esc(org.handle) + '">' + esc(location.host + '/' + org.handle) + '</a></p>';
+      if (!org.beta) h += betaBox();
       main.innerHTML = h + '</div>';
     }).catch(showError);
   }
@@ -876,7 +936,7 @@
         h += '</div>';
         if (j.posts && j.posts.length) h += '<div class="stack"><h3>News</h3>' + postsHtml(j.posts, { host: j.is_owner && !!org, member: !!person && j.my_status === 'member' }) + '</div>';
         else if (j.has_news && j.my_status !== 'member') h += '<p class="quiet small center">' + esc(o.name) + ' shares news with their community.</p>';
-        if (j.my_status === 'member') h += '<div class="card"><p class="sc">Community</p><h2>You\'re in.</h2><p class="quiet small">' + esc(o.name) + '\'s next invitations land in <a href="/me">My invitations</a>.</p></div>' + pushBox({});
+        if (j.my_status === 'member') h += '<div class="card"><p class="sc">Community</p><h2>You\'re in.</h2><p class="quiet small">' + esc(o.name) + '\'s next invitations land in <a href="/me">My invitations</a>.</p><div class="acts"><button class="link small" data-act="leave" data-id="' + esc(o.handle) + '">Leave community</button></div></div>' + pushBox({});
         else if (j.my_status === 'requested') h += '<div class="card"><p class="sc">Community</p><h2>Your request is in.</h2><p class="quiet small">' + esc(o.name) + ' confirms who joins. Once you\'re in, their next invitations land in <a href="/me">My invitations</a>.</p></div>';
         else if (!j.is_owner) h += '<div class="stack"><h3>Keep me posted</h3><p class="quiet small">Be the first to hear about ' + esc(o.name) + '\'s next guestlists.' + (o.join === 'approval' && !j.invited ? ' ' + esc(o.name) + ' confirms who joins.' : '') + '</p>' + joinForm(o, o.join === 'approval' && !j.invited ? 'ask' : 'post', i) + '</div>';
       } else if (j.my_status === 'requested') {
@@ -1193,6 +1253,20 @@
     if (act === 'rmphoto') { setFormPhotos(formPhotos().filter(function (u) { return u !== id; })); return; }
     if (act === 'coverphoto') { var pl = formPhotos().filter(function (u) { return u !== id; }); pl.unshift(id); setFormPhotos(pl); return; }
     if (act === 'accounts') { accountsMenu(); return; }
+    if (act === 'leave') {
+      if (b.getAttribute('data-sure') !== '1' && !/^\/prefs\/leave\//.test(location.pathname)) { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to leave'; return; }
+      var lq = new URLSearchParams(location.search); b.disabled = true;
+      api('POST', '/o/' + id + '/leave', { e: lq.get('e') || '', k: lq.get('k') || '' }).then(function (r) {
+        if (/^\/prefs\/leave\//.test(location.pathname)) main.innerHTML = '<div class="stack lg center"><h1>Done.</h1><p class="quiet">You left ' + esc(r.org.name) + '\'s community. You can join again any time from <a href="/' + esc(r.org.handle) + '">their page</a>.</p></div>';
+        else { say('You left the community.'); route(); }
+      }).catch(function (e) { b.disabled = false; say(e.message); });
+      return;
+    }
+    if (act === 'betadecide') {
+      b.disabled = true;
+      api('POST', '/beta/decide' + (viewBetaDecide.qs || ''), { decision: id }).then(function (r) { say(r.beta === 1 ? 'Approved. They got the "You\'re in" email.' : 'Declined.'); viewBetaDecide(); }).catch(function (e) { b.disabled = false; say(e.message); });
+      return;
+    }
     if (act === 'doorout') { try { localStorage.removeItem('door'); } catch (e) {} viewDoor(); return; }
     if (act === 'delref') {
       if (b.getAttribute('data-sure') !== '1') { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to delete'; return; }
@@ -1325,6 +1399,9 @@
         if (j.org) org = j.org; else { person = j.person; org = null; }
         go(safeNext || (j.org ? '/' : '/me'), true);
       }).catch(fail);
+    } else if (f.id === 'f-beta') {
+      d.interests = BETA.interests.map(function (x) { return x[0]; }).filter(function (k) { return d['int_' + k]; });
+      api('POST', '/beta/request', d).then(function (j) { org = j.org; say('Request sent.'); viewBeta(); window.scrollTo(0, 0); }).catch(fail);
     } else if (f.id === 'f-account') {
       api('PATCH', '/me', d).then(function (j) { org = j.org; say('Saved.'); viewAccount(); }).catch(fail);
     } else if (f.id === 'f-event') {
@@ -1415,6 +1492,9 @@
     if (p === '/reset') return viewReset();
     if (p === '/signup') return org ? go('/', true) : viewSignup();
     if (p === '/account') return viewAccount();
+    if (p === '/account/beta') return viewBeta();
+    if (p === '/account/beta/decide') return viewBetaDecide();
+    if ((m = /^\/prefs\/leave\/([a-z0-9][a-z0-9_-]{1,29})$/i.exec(p))) return viewLeave(m[1].toLowerCase());
     if (p === '/community') return viewCommunity();
     if (p === '/me') return viewMe();
     if (p === '/news') return go('/me', true);

@@ -112,10 +112,10 @@ export async function mailRsvp(env, { event, org, guest }) {
 // A message from the organizer to the guests of one event (the address, the door time…)
 // --- admin: a note for each new account, and one recap a day ---
 const adminTo = (env) => String(env.ADMIN_EMAIL || 'daniel@astradanza.com').split(',').map((x) => x.trim()).filter(Boolean);
-export async function mailAdmin(env, subject, text) {
+export async function mailAdmin(env, subject, text, replyTo) {
   if (!mailEnabled(env)) return;
   for (const to of adminTo(env)) {
-    await send(env, { to, fromHandle: 'admin', fromName: '', subject, kind: 'admin', raw: { html: `<div style="font:14px/1.6 -apple-system,Helvetica,Arial,sans-serif;color:#111">${linkHtml(text)}</div>`, text } });
+    await send(env, { to, fromHandle: 'admin', fromName: '', subject, kind: 'admin', replyTo, raw: { html: `<div style="font:14px/1.6 -apple-system,Helvetica,Arial,sans-serif;color:#111">${linkHtml(text)}</div>`, text } });
   }
 }
 export async function adminRecap(env) {
@@ -147,6 +147,21 @@ export async function adminRecap(env) {
   await mailAdmin(env, `rsvp.fm · ${d} · ${nRsvp} RSVP, ${events.length} event${events.length === 1 ? '' : 's'}, ${hosts.length + people.length} account${hosts.length + people.length === 1 ? '' : 's'}`, L.join('\n'));
   return { rsvps: nRsvp, events: events.length, hosts: hosts.length, people: people.length };
 }
+export async function mailBetaApproved(env, org) {
+  if (!mailEnabled(env)) return;
+  const base = appUrl(env);
+  const text = `Hello ${org.name},
+
+You're in: the beta features of rsvp.fm are now on for your page.
+
+Open one of your events to add paid tickets (Apple Pay, Google Pay and cards). Your guests get QR codes by email, and whoever works the door scans them at ${base}/scan.
+
+It's a beta: tell us what works and what doesn't by replying to this email.
+
+${base}`;
+  return send(env, { to: org.email, fromHandle: 'hello', fromName: '', subject: "You're in · rsvp.fm beta", kind: 'beta', replyTo: (adminTo(env)[0] || undefined),
+    raw: { html: `<div>${linkHtml(text)}</div>`, text } });
+}
 export async function mailReset(env, { to, name, kind, link }) {
   const text = `Hello${name ? ' ' + name : ''},\n\nHere is your link to log in to rsvp.fm${kind === 'guest' ? '' : ' as ' + name} and choose a new password:\n${link}\n\nIt works once, for one hour. If you did not ask for it, ignore this email: nothing changes.`;
   return send(env, { to, fromHandle: 'hello', fromName: '', subject: 'Your rsvp.fm login link', kind: 'reset',
@@ -165,7 +180,9 @@ const linkText = (t) => String(t).replace(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\
 export async function mailMessage(env, { event, org, guest, subject, text, photo }) {
   // A plain, ordinary-looking email: the organizer's words (and a photo), nothing else designed around them
   const link = `${appUrl(env)}${evPath(org.handle, event)}` + (guest.token ? `?t=${encodeURIComponent(guest.token)}` : '');
-  const foot = `You receive this because you are on the guestlist of ${event.title}.\nYour invitation: ${link}\n(Reply STOP and we won't write again.)`;
+  const pr = await prefsFor(env, guest.email).catch(() => null);
+  const leave = pr ? `\nLeave the ${org.name} community: ${appUrl(env)}/prefs/leave/${org.handle}?e=${encodeURIComponent(pr.email)}&k=${encodeURIComponent(pr.token)}` : '';
+  const foot = `You receive this because you are on the guestlist of ${event.title}.\nYour invitation: ${link}\n(Reply STOP and we won't write again.)${leave}`;
   const img = photo && /^\/api\/img\/[a-z0-9]+$/.test(photo) ? `<br><br><img src="${appUrl(env)}${photo}" alt="" style="max-width:100%;height:auto">` : '';
   return send(env, {
     to: guest.email, fromHandle: org.handle, fromName: org.name, kind: 'message', event_id: event.id, org_id: org.id, replyTo: org.email || undefined,
