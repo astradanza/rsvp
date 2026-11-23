@@ -664,6 +664,12 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_beach_prices_300_350_400'))) {
+    await metaSet(env, 'seed_beach_prices_300_350_400', new Date().toISOString());
+    // Nov 28 releases: 300 / 400 / 500 MXN → 300 / 350 / 400 MXN (Friends & Family unchanged)
+    await env.DB.prepare("UPDATE gl_ticket_types SET price = 35000 WHERE event_id = 'beach2811' AND price = 40000 AND COALESCE(access_code, '') = ''").run().catch(() => {});
+    await env.DB.prepare("UPDATE gl_ticket_types SET price = 40000 WHERE event_id = 'beach2811' AND price = 50000 AND COALESCE(access_code, '') = ''").run().catch(() => {});
+  }
   if (!(await metaGet(env, 'seed_door_astra28'))) {
     await metaSet(env, 'seed_door_astra28', new Date().toISOString());
     await env.DB.prepare("UPDATE gl_events SET door_code = 'astra28' WHERE id = 'beach2811' AND door_code = ''").run().catch(() => {});
