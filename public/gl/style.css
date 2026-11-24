@@ -359,3 +359,6 @@ body[data-theme] label.tix-special>span.ts-main,body[data-theme] label.tix-speci
 .checks{display:flex;flex-direction:column;gap:10px}
 .seg.wrap label span{font-size:15px;padding:9px 4px}
 .btn.focus{outline:2px solid var(--ink);outline-offset:3px}
+/* a finished release: name and price struck through, "Sold out" under it */
+.tix-opt.off .tl{text-decoration:line-through;text-decoration-thickness:1px}
+.tix-special.off .ts-price,.tix-special.off b{text-decoration:line-through;text-decoration-thickness:2px}

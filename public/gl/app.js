@@ -262,15 +262,15 @@
         '<span class="ts-main"><span class="ts-kicker">Invitation only</span><b>' + esc(t.name) + '</b>' +
         '<span class="ts-note">You\'ve been invited to access these tickets</span></span>' +
         '<span class="ts-stub"><span class="ts-price">' + esc(t.label.replace(/\.00$/, '')) + '</span>' +
-        '<span class="ts-left">' + (off ? (t.left === 0 ? 'Sold out' : 'Closed') : t.left !== null ? t.left + ' left' : '') + '</span></span></label>';
+        '<span class="ts-left">' + (off ? 'Sold out' : t.left !== null ? t.left + ' left' : '') + '</span></span></label>';
     }).join('') + e.tickets.filter(function (t) { return !t.special; }).map(function (t, i) {
       var off = !sellable(t);
       var left = t.left !== null && t.left !== 0 ? t.left + ' left' : '';
       var ends = ''; // the end of a sale is not shown to buyers (it still closes the ticket on time)
-      var note = rel ? (t.release === 'past' ? (t.ended && t.left !== 0 ? 'Closed' : 'Sold out') : t.release === 'next' ? left || 'Next' : [left || 'On sale now', ends].filter(Boolean).join(' · ')) :
-        t.left === 0 ? 'Sold out' : t.ended ? 'Closed' : [left, ends].filter(Boolean).join(' · ');
+      var note = rel ? (t.release === 'past' ? 'Sold out' : t.release === 'next' ? left || 'Next' : [left || 'On sale now', ends].filter(Boolean).join(' · ')) :
+        t.left === 0 || t.ended ? 'Sold out' : [left, ends].filter(Boolean).join(' · ');
       return '<label class="check tix-opt' + (off ? ' off' : '') + '"><input type="radio" name="type_id" value="' + t.id + '"' + (off ? ' disabled' : t === on[0] ? ' checked' : '') + '>' +
-        '<span><b>' + esc(t.name) + '</b> · ' + esc(t.label) + (note ? '<small>' + note + '</small>' : '') + '</span></label>';
+        '<span><span class="tl"><b>' + esc(t.name) + '</b> · ' + esc(t.label) + '</span>' + (note ? '<small>' + note + '</small>' : '') + '</span></label>';
     }).join('') +
       '<div class="qty"><span class="sc">How many</span><div class="stepper"><button type="button" class="step" data-act="qtystep" data-id="-1" aria-label="One less">&minus;</button>' +
       '<input name="qty" value="1" inputmode="numeric" readonly aria-label="Number of tickets"><button type="button" class="step" data-act="qtystep" data-id="1" aria-label="One more">+</button></div></div>' +
