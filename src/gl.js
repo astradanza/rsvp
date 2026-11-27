@@ -664,6 +664,12 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_beach_close_friends'))) {
+    await metaSet(env, 'seed_beach_close_friends', new Date().toISOString());
+    // Nov 28: a second secret-link ticket, same as Friends & Family, its own link to follow it (rsvp.fm/astradanza/nov28/friends)
+    if (await env.DB.prepare("SELECT 1 FROM gl_events WHERE id = 'beach2811'").first() && !(await env.DB.prepare("SELECT 1 FROM gl_ticket_types WHERE event_id = 'beach2811' AND access_code = 'friends'").first()))
+      await env.DB.prepare("INSERT INTO gl_ticket_types (event_id, name, price, currency, capacity, access_code) VALUES ('beach2811', 'Close Friends', 20000, 'mxn', 39, 'friends')").run();
+  }
   if (!(await metaGet(env, 'seed_beach_prices_300_350_400'))) {
     await metaSet(env, 'seed_beach_prices_300_350_400', new Date().toISOString());
     // Nov 28 releases: 300 / 400 / 500 MXN → 300 / 350 / 400 MXN (Friends & Family unchanged)
