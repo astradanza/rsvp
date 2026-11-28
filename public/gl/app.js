@@ -516,8 +516,20 @@
       '<div class="box"><span class="sc">Invitation link to your page</span><span class="linkline">' + esc(inv.replace(/^https?:\/\//, '')) + '</span>' +
       '<p class="quiet small">Whoever opens it can see your events and join your community, even when your page is by invitation.</p>' +
       '<div class="acts"><button class="btn small" data-act="copylink" data-id="' + esc(inv) + '">Copy link</button><button class="link small" data-act="newinvite">Make a new link</button></div></div>' +
+      (org.beta ? '<div class="box" id="api-box"><span class="sc">Assistant access</span><p class="quiet small">Lets an assistant (your WhatsApp agent) read your events, guests and sales, send invitations and messages, and adjust ticket stock. Never refunds, payments or your account.</p><div id="api-list" class="small quiet">…</div>' +
+        '<div class="acts"><button class="btn small line" data-act="apinew">Create a token</button></div></div>' : '') +
       '<hr class="rule"><p class="quiet small">' + esc(org.email) + ' · <button class="link small" data-act="logout">Log out</button></p></div>';
-    loadNews();
+    loadNews(); if (org.beta) loadTokens();
+  }
+  function loadTokens(fresh) {
+    var el = document.getElementById('api-list'); if (!el) return;
+    api('GET', '/tokens').then(function (j) {
+      var h = fresh ? '<div class="stack" style="gap:6px;margin:8px 0"><span class="sc" style="font-size:12px">Your new token: copy it now, it is shown only once</span><span class="linkline" style="word-break:break-all">' + esc(fresh) + '</span><div class="acts"><button class="btn small" data-act="copytoken" data-id="' + esc(fresh) + '">Copy token</button></div></div>' : '';
+      h += j.tokens.length ? '<div class="list">' + j.tokens.map(function (t) {
+        return '<div class="item"><span class="main"><span class="t">' + esc(t.name) + '</span><span class="m">Created ' + esc(ago(t.created_at)) + (t.last_used_at ? ' · used ' + esc(ago(t.last_used_at)) : ' · never used') + '</span></span><span class="s"><button class="link small" data-act="apidel" data-id="' + t.id + '">Revoke</button></span></div>';
+      }).join('') + '</div>' : '<p class="quiet small">No token yet.</p>';
+      el.innerHTML = h;
+    }).catch(function (e) { el.textContent = e.message; });
   }
   // Logos keep their shape and transparency; resized in the browser.
   function prepareLogo(file) {
@@ -1257,6 +1269,7 @@
     if (act === 'rmupdphoto') { var fu = document.getElementById('f-update'); fu.elements.namedItem('photo').value = ''; document.getElementById('upd-photo').innerHTML = ''; return; }
     if (act === 'loginas') { go('/login' + (id === 'guest' ? '?as=guest' : ''), true); return; }
     if (act === 'copylink') return copy(id, 'Link copied.');
+    if (act === 'copytoken') return copy(id, 'Token copied.');
     if (act === 'sharefriends') { navigator.share({ title: document.title, text: b.getAttribute('data-text'), url: id }).catch(function () {}); return; }
     if (act === 'sharelink') { navigator.share({ title: current.event.title, url: id }).catch(function () {}); return; }
     if (act === 'copytext') return copy(listText(), 'List copied.');
@@ -1294,6 +1307,11 @@
     if (act === 'coverphoto') { var pl = formPhotos().filter(function (u) { return u !== id; }); pl.unshift(id); setFormPhotos(pl); return; }
     if (act === 'accounts') { accountsMenu(); return; }
     if (act === 'recapreload') { viewRecap(id); return; }
+    if (act === 'apinew') { b.disabled = true; api('POST', '/tokens', { name: 'WhatsApp assistant' }).then(function (r) { b.disabled = false; loadTokens(r.token); }).catch(function (e) { b.disabled = false; say(e.message); }); return; }
+    if (act === 'apidel') {
+      if (b.getAttribute('data-sure') !== '1') { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to revoke'; return; }
+      api('DELETE', '/tokens/' + id).then(function () { say('Token revoked.'); loadTokens(); }).catch(function (e) { say(e.message); }); return;
+    }
     if (act === 'refund') {
       var isFree = b.getAttribute('data-free') === '1', amt = b.getAttribute('data-amount');
       if (b.getAttribute('data-sure') !== '1') { b.setAttribute('data-sure', '1'); b.textContent = isFree ? 'Tap again to cancel' : 'Tap again to refund ' + amt; return; }

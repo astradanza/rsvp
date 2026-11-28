@@ -93,6 +93,8 @@ async function ensureSchema(env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS gl_orgs (id INTEGER PRIMARY KEY AUTOINCREMENT,
       email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'promoter',
       created_at TEXT NOT NULL DEFAULT (datetime('now')))`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS gl_api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+      hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('now')), last_used_at TEXT)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS gl_sessions (token TEXT PRIMARY KEY,
       org_id INTEGER NOT NULL REFERENCES gl_orgs(id) ON DELETE CASCADE, expires_at TEXT NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS gl_events (id TEXT PRIMARY KEY,
@@ -241,7 +243,25 @@ function cookie(request, name) {
   return null;
 }
 const makeCookie = (name, t, url, maxAge) => `${name}=${t}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${url.protocol === 'https:' ? '; Secure' : ''}`;
+const sha256 = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+// An assistant (WhatsApp agent…) acts for a host with an API token: Authorization: Bearer rsvp_…
+async function tokenOrg(request, env) {
+  const m = /^Bearer\s+(rsvp_[A-Za-z0-9]{20,})$/.exec(request.headers.get('authorization') || '');
+  if (!m) return null;
+  const row = await env.DB.prepare('SELECT o.*, t.id AS api_token_id FROM gl_api_tokens t JOIN gl_orgs o ON o.id = t.org_id WHERE t.hash = ?').bind(await sha256(m[1])).first();
+  if (!row) fail(401, 'This API token is not valid (revoked?).');
+  await env.DB.prepare(`UPDATE gl_api_tokens SET last_used_at = datetime('now') WHERE id = ?`).bind(row.api_token_id).run();
+  return { ...row, _api: true };
+}
+// What a token may do: read events, guests and sales; send invitations and messages; adjust a ticket's stock or sale. Never refunds, payments, account or tokens.
+const API_ALLOWED = [
+  ['GET', /^\/api\/session$/], ['GET', /^\/api\/events$/], ['GET', /^\/api\/events\/[a-z0-9]+$/],
+  ['GET', /^\/api\/events\/[a-z0-9]+\/tickets(\/recap)?$/], ['GET', /^\/api\/events\/[a-z0-9]+\/views$/],
+  ['POST', /^\/api\/events\/[a-z0-9]+\/invite$/], ['POST', /^\/api\/events\/[a-z0-9]+\/message$/],
+  ['PATCH', /^\/api\/events\/[a-z0-9]+\/tickets\/\d+$/]
+];
 async function currentOrg(request, env) {
+  if (request.headers.get('authorization')) return tokenOrg(request, env);
   const t = cookie(request, 'gsid');
   if (!t) return null;
   return env.DB.prepare(`SELECT o.* FROM gl_sessions s JOIN gl_orgs o ON o.id = s.org_id WHERE s.token = ? AND s.expires_at > datetime('now')`).bind(t).first();
@@ -594,7 +614,7 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
     await env.DB.prepare('UPDATE gl_orders SET stripe_session = ? WHERE id = ?').bind(s.id, o.id).run();
     return json({ url: s.url });
   }
-  if (seg[0] !== 'events' || !seg[1] || !['tickets', 'orders', 'checkin'].includes(seg[2])) {
+  if (seg[0] !== 'events' || !seg[1] || !['tickets', 'orders', 'checkin', 'invite'].includes(seg[2])) {
     if (path === '/api/tix/status' && method === 'GET') {
       if (!tixBeta(org)) fail(404, 'Not found.');
       return json({ connected: !!env.STRIPE_SECRET_KEY, mode: stripeMode(env), webhook: !!(env.STRIPE_WEBHOOK_SECRET || await metaGet(env, 'stripe_wh_secret_' + stripeMode(env))) });
@@ -624,6 +644,19 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
     const totals = {}; orders.forEach((o) => { totals[o.currency] = (totals[o.currency] || 0) + o.amount; });
     return json({ releases: !!e.tix_releases, types: await eventTickets(env, e, '', true), orders: orders.map(orderShape), tickets: n || 0, checked_in: inn || 0,
       revenue: Object.entries(totals).map(([c, v]) => money(v, c)).join(' + '), stripe: { connected: !!env.STRIPE_SECRET_KEY, mode: stripeMode(env) } });
+  }
+  // Free invitations from the host: a hidden 0-price ticket type, QR codes by email (from <handle>@rsvp.fm)
+  if (seg[2] === 'invite' && method === 'POST') {
+    const b = await body(request);
+    const email = str(b.email, 160).toLowerCase(), name = str(b.name, 80), qty = Math.max(1, Math.min(10, parseInt(b.qty, 10) || 1));
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'A valid email is needed.');
+    if (!name) fail(400, 'A name is needed.');
+    let t = await env.DB.prepare("SELECT * FROM gl_ticket_types WHERE event_id = ? AND access_code = 'host-free'").bind(e.id).first();
+    if (!t) t = await env.DB.prepare("INSERT INTO gl_ticket_types (event_id, name, price, currency, capacity, active, access_code) VALUES (?, 'Guest (free)', 0, 'mxn', 0, 0, 'host-free') RETURNING *").bind(e.id).first();
+    const order = await env.DB.prepare(`INSERT INTO gl_orders (token, event_id, type_id, qty, name, email, amount, currency, ref) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?) RETURNING *`)
+      .bind(token(), e.id, t.id, qty, name, email, t.currency, '').first();
+    await fulfillOrder(env, order);
+    return json({ ok: true, order: orderShape(order), sent_to: email, qty });
   }
   // Recap by category: tickets sold, revenue and scans per ticket type (paid orders only)
   if (seg[2] === 'tickets' && seg[3] === 'recap' && method === 'GET') {
@@ -766,7 +799,8 @@ async function api(request, env, url, ctx) {
     if (origin && origin !== url.origin) fail(403, 'Cross-site request refused.');
   }
   const org = await currentOrg(request, env);
-  const person = await currentPerson(request, env);
+  if (org && org._api && !API_ALLOWED.some(([m, re]) => m === method && re.test(path))) fail(403, 'Not allowed with an API token: do this in the rsvp.fm back office.');
+  const person = org && org._api ? null : await currentPerson(request, env);
   const need = () => { if (!org) fail(401, 'Log in first.'); return org; };
 
   if (path === '/api/session' && method === 'GET') return json({ org: org ? orgShape(org) : null, person: person ? personShape(person) : null, mail: mailEnabled(env) });
@@ -1077,6 +1111,24 @@ async function api(request, env, url, ctx) {
   }
 
   // --- organizer: events ---
+  // API tokens (back office only): created once, shown once, stored as a hash
+  if (path === '/api/tokens' && method === 'GET') {
+    need();
+    const rows = (await env.DB.prepare('SELECT id, name, created_at, last_used_at FROM gl_api_tokens WHERE org_id = ? ORDER BY id DESC').bind(org.id).all()).results;
+    return json({ tokens: rows });
+  }
+  if (path === '/api/tokens' && method === 'POST') {
+    need();
+    const b = await body(request);
+    const t = 'rsvp_' + code(32).replace(/[^A-Za-z0-9]/g, 'x');
+    const row = await env.DB.prepare('INSERT INTO gl_api_tokens (org_id, name, hash) VALUES (?, ?, ?) RETURNING id, name, created_at').bind(org.id, str(b.name, 60) || 'Assistant', await sha256(t)).first();
+    return json({ token: t, info: row });
+  }
+  if (seg[0] === 'tokens' && seg[1] && method === 'DELETE') {
+    need();
+    await env.DB.prepare('DELETE FROM gl_api_tokens WHERE id = ? AND org_id = ?').bind(Number(seg[1]), org.id).run();
+    return json({ ok: true });
+  }
   if (path === '/api/events' && method === 'GET') {
     need();
     const rows = (await env.DB.prepare(
