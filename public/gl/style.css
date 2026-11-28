@@ -362,3 +362,15 @@ body[data-theme] label.tix-special>span.ts-main,body[data-theme] label.tix-speci
 /* a finished release: name and price struck through, "Sold out" under it */
 .tix-opt.off .tl{text-decoration:line-through;text-decoration-thickness:1px}
 .tix-special.off .ts-price,.tix-special.off b{text-decoration:line-through;text-decoration-thickness:2px}
+/* sales recap: one row per ticket category */
+.recap{display:flex;flex-direction:column;border-top:1px solid var(--line)}
+.rc-row{display:flex;flex-direction:column;gap:8px;padding:16px 0;border-bottom:1px solid var(--line)}
+.rc-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.rc-name{font:700 18px/1.2 var(--display);letter-spacing:-.01em}
+.rc-rev{font:700 16px/1 var(--text);white-space:nowrap}
+.rc-bar{height:4px;background:var(--line);position:relative}
+.rc-bar i{position:absolute;left:0;top:0;bottom:0;background:var(--ink)}
+.rc-meta{display:flex;justify-content:space-between;gap:12px;font-family:var(--text);font-size:12px;color:var(--muted)}
+.bd .bd-row{display:flex;justify-content:space-between;gap:12px;font-family:var(--text);font-size:14px;padding:6px 0;border-bottom:1px solid var(--line)}
+.bd .bd-row span:last-child{white-space:nowrap}
+.bd .bd-net{font-weight:700;font-size:16px;border-bottom:0;padding-top:10px}

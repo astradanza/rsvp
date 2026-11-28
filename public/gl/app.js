@@ -231,7 +231,7 @@
             '<label><span>Sale ends</span><input name="sale_ends" type="datetime-local" value="' + esc(localInput(t.sale_ends)) + '" style="font-size:14px"></label></div>' +
             '<div class="acts small"><button class="btn small line" type="submit">Save</button>' + (t.ended ? '<span class="quiet small">Sale ended</span>' : '') + '</div></form>';
         }).join('') + '</div>';
-        h += '<div class="acts small"><a class="btn small" href="/e/' + esc(current.event.id) + '/scan">Scan tickets at the door</a></div>';
+        h += '<div class="acts small"><a class="btn small" href="/e/' + esc(current.event.id) + '/scan">Scan tickets at the door</a><a class="btn small line" href="/e/' + esc(current.event.id) + '/recap">Sales recap</a></div>';
       }
       h += '<form id="f-tixtype" class="stack"><span class="sc" style="font-size:13px">' + (j.types.length ? 'Add a ticket' : 'Sell tickets for this event') + '</span>' +
         '<label><span>Name</span><input name="name" maxlength="60" placeholder="Early bird, Regular, Door…" required></label>' +
@@ -241,7 +241,9 @@
         '<label><span>Secret word (optional)</span><input name="access_code" maxlength="30" placeholder="family" autocapitalize="none"><small class="quiet">Only people with the link ending in /this-word see this ticket.</small></label>' +
         '<p class="err" hidden></p><div class="acts"><button class="btn small" type="submit">Add the ticket</button></div></form>';
       if (j.orders.length) h += '<div class="stack"><span class="sc" style="font-size:13px">Sales</span><div class="list">' + j.orders.map(function (o) {
-        return '<div class="item"><span class="main"><span class="t">' + esc(o.name) + ' × ' + o.qty + '</span><span class="m">' + esc(o.email) + ' · ' + esc(o.amount) + ' · ' + esc(ago(o.paid_at || o.created_at)) + '</span></span></div>';
+        var free = /^\D*0([.,]00)?$/.test(String(o.amount).replace(/\s/g, ''));
+        return '<div class="item"><span class="main"><span class="t">' + esc(o.name) + ' × ' + o.qty + '</span><span class="m">' + esc(o.email) + ' · ' + esc(o.amount) + ' · ' + esc(ago(o.paid_at || o.created_at)) + '</span></span>' +
+          '<span class="s"><button class="link small" data-act="refund" data-id="' + o.id + '" data-amount="' + esc(o.amount) + '" data-free="' + (free ? 1 : 0) + '">' + (free ? 'Cancel' : 'Refund') + '</button></span></div>';
       }).join('') + '</div></div>';
       slot.innerHTML = h + '</div>';
     }).catch(function (e) { slot.innerHTML = '<p class="err small">' + esc(e.message) + '</p>'; });
@@ -356,6 +358,44 @@
     })();
   }
   // The door: camera scan (BarcodeDetector where the browser has it, jsQR otherwise) or a typed code
+  // Sales recap: tickets sold per category, revenue, scans at the door
+  // Revenue breakdown (estimate): ticket prices include Mexican VAT (IVA 16%); rsvp.fm commission and payment fees 10% of the gross
+  var FEES = 0.10, IVA = 0.16;
+  function breakdown(amounts) {
+    var cur = Object.keys(amounts).filter(function (c) { return amounts[c] > 0; });
+    if (!cur.length) return '';
+    return cur.map(function (c) {
+      var fmt = function (cents) { try { return new Intl.NumberFormat('es-MX', { style: 'currency', currency: c.toUpperCase(), maximumFractionDigits: 2 }).format(cents / 100); } catch (x) { return (cents / 100).toFixed(2) + ' ' + c.toUpperCase(); } };
+      var gross = amounts[c], fees = Math.round(gross * FEES), iva = Math.round(gross * IVA / (1 + IVA)), net = gross - fees - iva;
+      var line = function (k, v, cls) { return '<div class="bd-row' + (cls ? ' ' + cls : '') + '"><span>' + k + '</span><span>' + v + '</span></div>'; };
+      return '<div class="box bd"><span class="sc">Revenue breakdown' + (cur.length > 1 ? ' · ' + c.toUpperCase() : '') + '</span>' +
+        line('Total revenue (tickets, VAT included)', fmt(gross)) +
+        line('Commission & payment fees (10%)', '− ' + fmt(fees)) +
+        line('Mexican VAT (IVA 16%, included in prices)', '− ' + fmt(iva)) +
+        line('Net', fmt(net), 'bd-net') +
+        '<p class="quiet small">Estimate. VAT = total × 16/116, since ticket prices include it. Fees taken as 10% of the total.</p></div>';
+    }).join('');
+  }
+  function viewRecap(id) {
+    if (!org) return go('/login?next=' + encodeURIComponent('/e/' + id + '/recap'), true);
+    header(); setNav('events'); loading();
+    api('GET', '/events/' + id + '/tickets/recap').then(function (j) {
+      var d = j.event.starts_at ? new Date(j.event.starts_at) : null;
+      var rows = j.rows.filter(function (r) { return r.sold || r.active || r.capacity; });
+      var pct = function (r) { return r.capacity ? Math.min(100, Math.round(r.sold * 100 / r.capacity)) : 0; };
+      var h = '<div class="stack lg"><div class="stack"><p class="sc"><a href="/e/' + esc(id) + '">← Event</a></p><h1>Sales recap</h1><p class="quiet small">' + esc(j.event.title) + (d && !isNaN(d) ? ' · ' + esc(d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })) : '') + ' · updated ' + esc(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) + '</p></div>' +
+        '<div class="stats"><div class="stat"><b>' + j.total.sold + '</b><span>Tickets sold</span></div><div class="stat"><b style="font-size:20px">' + esc(j.total.revenue) + '</b><span>Revenue</span></div><div class="stat"><b>' + j.total.scanned + '</b><span>Scanned</span></div></div>' +
+        '<div class="recap">' + rows.map(function (r) {
+          return '<div class="rc-row"><div class="rc-top"><span class="rc-name">' + esc(r.name) + (r.special ? ' <span class="tag">secret link</span>' : '') + '</span><span class="rc-rev">' + esc(r.revenue) + '</span></div>' +
+            '<div class="rc-bar"><i style="width:' + pct(r) + '%"></i></div>' +
+            '<div class="rc-meta"><span>' + r.sold + (r.capacity ? ' / ' + r.capacity : '') + ' sold · ' + esc(r.price) + '</span><span>' + r.orders + (r.orders === 1 ? ' order' : ' orders') + ' · ' + r.scanned + ' scanned</span></div></div>';
+        }).join('') + '</div>' +
+        breakdown(j.total.amounts || {}) +
+        (j.refunded.orders ? '<p class="quiet small">Refunded or cancelled: ' + j.refunded.orders + (j.refunded.orders === 1 ? ' order' : ' orders') + ' · ' + j.refunded.qty + ' tickets' + (j.refunded.amount ? ' · ' + esc(j.refunded.amount) : '') + ' (not counted above).</p>' : '') +
+        '<div class="acts"><button class="btn small line" data-act="recapreload" data-id="' + esc(id) + '">Refresh</button></div></div>';
+      main.innerHTML = h;
+    }).catch(showError);
+  }
   function viewScan(id) {
     if (!org) return go('/login?next=' + encodeURIComponent('/e/' + id + '/scan'), true);
     header(); stopScan();
@@ -1253,6 +1293,16 @@
     if (act === 'rmphoto') { setFormPhotos(formPhotos().filter(function (u) { return u !== id; })); return; }
     if (act === 'coverphoto') { var pl = formPhotos().filter(function (u) { return u !== id; }); pl.unshift(id); setFormPhotos(pl); return; }
     if (act === 'accounts') { accountsMenu(); return; }
+    if (act === 'recapreload') { viewRecap(id); return; }
+    if (act === 'refund') {
+      var isFree = b.getAttribute('data-free') === '1', amt = b.getAttribute('data-amount');
+      if (b.getAttribute('data-sure') !== '1') { b.setAttribute('data-sure', '1'); b.textContent = isFree ? 'Tap again to cancel' : 'Tap again to refund ' + amt; return; }
+      b.disabled = true; b.textContent = isFree ? 'Cancelling…' : 'Refunding…';
+      api('POST', '/events/' + current.event.id + '/orders/' + id + '/refund', {}).then(function (r) {
+        say(r.status === 'refunded' ? 'Refunded ' + r.amount + ' to the card. The QR codes no longer work.' : 'Order cancelled. The QR codes no longer work.'); loadTix();
+      }).catch(function (e) { b.disabled = false; b.removeAttribute('data-sure'); b.textContent = isFree ? 'Cancel' : 'Refund'; say(e.message); });
+      return;
+    }
     if (act === 'leave') {
       if (b.getAttribute('data-sure') !== '1' && !/^\/prefs\/leave\//.test(location.pathname)) { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to leave'; return; }
       var lq = new URLSearchParams(location.search); b.disabled = true;
@@ -1506,6 +1556,7 @@
     }
     if ((m = /^\/e\/([a-z0-9]{4,16})\/edit$/.exec(p))) return viewEdit(m[1]);
     if ((m = /^\/e\/([a-z0-9]{4,16})\/scan$/.exec(p))) return viewScan(m[1]);
+    if ((m = /^\/e\/([a-z0-9]{4,16})\/recap$/.exec(p))) return viewRecap(m[1]);
     if ((m = /^\/tickets\/([A-Za-z0-9_-]{20,64})$/.exec(p))) return viewTickets(m[1]);
     if ((m = /^\/pass\/([A-Za-z0-9]{6,20})$/.exec(p))) return viewPass(m[1]);
     if (p === '/scan') return viewDoor();

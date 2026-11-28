@@ -625,6 +625,44 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
     return json({ releases: !!e.tix_releases, types: await eventTickets(env, e, '', true), orders: orders.map(orderShape), tickets: n || 0, checked_in: inn || 0,
       revenue: Object.entries(totals).map(([c, v]) => money(v, c)).join(' + '), stripe: { connected: !!env.STRIPE_SECRET_KEY, mode: stripeMode(env) } });
   }
+  // Recap by category: tickets sold, revenue and scans per ticket type (paid orders only)
+  if (seg[2] === 'tickets' && seg[3] === 'recap' && method === 'GET') {
+    const types = await eventTickets(env, e, '', true);
+    const money1 = (await env.DB.prepare(`SELECT type_id, COUNT(*) AS orders, SUM(qty) AS sold, SUM(amount) AS amount FROM gl_orders WHERE event_id = ? AND status = 'paid' GROUP BY type_id`).bind(e.id).all()).results;
+    const scans = (await env.DB.prepare('SELECT type_id, COUNT(*) AS n, SUM(checked_in_at IS NOT NULL) AS inn FROM gl_tickets WHERE event_id = ? GROUP BY type_id').bind(e.id).all()).results;
+    const refunded = (await env.DB.prepare(`SELECT COUNT(*) AS orders, COALESCE(SUM(qty), 0) AS qty, COALESCE(SUM(amount), 0) AS amount, MAX(currency) AS currency FROM gl_orders WHERE event_id = ? AND status IN ('refunded', 'cancelled')`).bind(e.id).first());
+    const rows = types.map((t) => {
+      const m = money1.find((x) => x.type_id === t.id) || {}, k = scans.find((x) => x.type_id === t.id) || {};
+      return { id: t.id, name: t.name, price: t.label, currency: t.currency, special: t.special, active: t.active, capacity: t.capacity || 0,
+        orders: m.orders || 0, sold: m.sold || 0, amount: m.amount || 0, revenue: money(m.amount || 0, t.currency), scanned: k.inn || 0, release: t.release || '' };
+    });
+    const totals = {}; rows.forEach((r) => { totals[r.currency] = (totals[r.currency] || 0) + r.amount; });
+    return json({ event: { id: e.id, title: e.title, starts_at: e.starts_at }, rows,
+      total: { amounts: totals, sold: rows.reduce((a, r) => a + r.sold, 0), orders: rows.reduce((a, r) => a + r.orders, 0), scanned: rows.reduce((a, r) => a + r.scanned, 0), revenue: Object.entries(totals).map(([c, v]) => money(v, c)).join(' + ') || '0' },
+      refunded: { orders: refunded.orders || 0, qty: refunded.qty || 0, amount: refunded.orders ? money(refunded.amount, refunded.currency || 'mxn') : '' } });
+  }
+  // Refund (paid by Stripe) or cancel (free) one order: the money goes back to the card, its QR codes stop working
+  if (seg[2] === 'orders' && seg[3] && seg[4] === 'refund' && method === 'POST') {
+    const o = await env.DB.prepare(`SELECT * FROM gl_orders WHERE id = ? AND event_id = ?`).bind(Number(seg[3]), e.id).first();
+    if (!o) fail(404, 'That order is gone.');
+    if (o.status !== 'paid') fail(409, 'This order is not a paid order (' + o.status + ').');
+    let refund = null;
+    if (o.amount > 0) {
+      if (!o.stripe_session) fail(409, 'No Stripe payment found for this order.');
+      const sess = await stripe(env, 'GET', '/checkout/sessions/' + encodeURIComponent(o.stripe_session));
+      if (!sess.payment_intent) fail(409, 'No Stripe payment found for this order.');
+      refund = await stripe(env, 'POST', '/refunds', { payment_intent: sess.payment_intent, reason: 'requested_by_customer', metadata: { order: String(o.id), event: e.id } });
+    }
+    const status = o.amount > 0 ? 'refunded' : 'cancelled';
+    const used = await env.DB.prepare('SELECT COUNT(*) AS n FROM gl_tickets WHERE order_id = ? AND checked_in_at IS NOT NULL').bind(o.id).first();
+    await env.DB.batch([
+      env.DB.prepare('UPDATE gl_orders SET status = ? WHERE id = ?').bind(status, o.id),
+      env.DB.prepare('DELETE FROM gl_tickets WHERE order_id = ?').bind(o.id)
+    ]);
+    await later(mailAdmin(env, `${status === 'refunded' ? 'Refund' : 'Cancelled'}: ${o.qty} ticket${o.qty > 1 ? 's' : ''} · ${e.title}`,
+      `${o.name} (${o.email}): ${o.qty} ticket${o.qty > 1 ? 's' : ''}, ${money(o.amount, o.currency)}${status === 'refunded' ? ' refunded to the card' : ' (free) cancelled'}. Their QR codes no longer work.`));
+    return json({ ok: true, status, amount: money(o.amount, o.currency), refund: refund ? refund.status : null, used: used.n || 0 });
+  }
   if (seg[2] === 'tickets' && seg[3] === 'releases' && method === 'PATCH') {
     const b = await body(request);
     await env.DB.prepare('UPDATE gl_events SET tix_releases = ? WHERE id = ?').bind(b.on ? 1 : 0, e.id).run();
