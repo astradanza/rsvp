@@ -34,7 +34,7 @@ function layout({ kicker, title, lines = [], button, after = [], footer }) {
 ${kicker ? `<p style="margin:0 0 6px;font:13px/1.4 ${FONT};color:#8a8a8a">${kicker}</p>` : ''}
 <p style="margin:0 0 18px;font:600 19px/1.35 ${FONT};color:#111111">${title}</p>
 ${lines.map((l) => p(l)).join('\n')}
-${button ? `<p style="margin:22px 0 22px"><a href="${esc(button.href)}" style="display:inline-block;padding:10px 18px;background:#111111;border-radius:6px;font:600 14px/1 ${FONT};color:#ffffff;text-decoration:none">${esc(button.label)}</a></p>` : ''}
+${button ? `<p style="margin:22px 0 22px"><a href="${esc(button.href)}" style="font:700 16px/1.4 ${FONT};color:#2f6fed;text-decoration:underline">${esc(button.label)} →</a></p>` : ''}
 ${after.map((l) => p(l, 'color:#6b6b6b;font-size:14px')).join('\n')}
 <p style="margin:26px 0 0;padding-top:14px;border-top:1px solid #eeeeee;font:12px/1.5 ${FONT};color:#9a9a9a">${footer || 'Sent by rsvp.fm on behalf of the organizer.'}</p>
 </td></tr></table></td></tr></table></body></html>`;
@@ -104,7 +104,7 @@ export async function mailRsvp(env, { event, org, guest }) {
         ok ? 'See you there.' : `${esc(org.name)} will confirm. You will get an email when you are on the list.`
       ],
       button: { label: ok ? 'See the invitation' : 'Check my status', href: link },
-      after: ['Keep this email: the button opens your RSVP.'],
+      after: ['Keep this email: the link opens your RSVP.'],
       footer: `${esc(org.name)} invited you through rsvp.fm. You receive this email because you RSVP'd.`
     }
   });
@@ -210,7 +210,7 @@ export async function mailTickets(env, { event, org, order, count, typeName, amo
       lines: [`<strong>${esc(event.title)}</strong>${when(event) ? '<br>' + esc(when(event)) : ''}${where ? '<br>' + where : ''}`,
         `Your QR code${count > 1 ? 's' : ''} for the door${count > 1 ? ': one per person, each works once' : ': it works once'}.`],
       button: { label: count > 1 ? 'Show my QR codes' : 'Show my QR code', href: link },
-      after: ['Keep this email: the button opens your QR code.'],
+      after: ['Keep this email: the link opens your QR code.'],
       footer: `${esc(org.name)} invited you through rsvp.fm.`
     }
   });
@@ -222,7 +222,7 @@ export async function mailTickets(env, { event, org, order, count, typeName, amo
       lines: [`<strong>${esc(event.title)}</strong>${when(event) ? '<br>' + esc(when(event)) : ''}${where ? '<br>' + where : ''}`, `${esc(typeName)} × ${count} · ${esc(amount)}`,
         'Show the QR code at the door. Each code works once.'],
       button: { label: 'Show my tickets', href: link },
-      after: ['Keep this email: the button opens your QR codes.'],
+      after: ['Keep this email: the link opens your QR codes.'],
       footer: `${esc(org.name)} sold you these tickets through rsvp.fm. Payment by Stripe.`
     }
   });
