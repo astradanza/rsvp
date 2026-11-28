@@ -1568,13 +1568,13 @@
     if (p === '/news') return go('/me', true);
     if (p === '/prefs') return viewPrefs();
     if (p === '/new') return viewNew();
-    if ((m = /^\/e\/([a-z0-9]{4,16})$/.exec(p))) return org ? viewManage(m[1]) : (history.replaceState({}, '', '/' + m[1]), viewGuest(m[1]));
+    if ((m = /^\/e\/([a-z0-9]{4,40})$/.exec(p))) return org ? viewManage(m[1]) : (history.replaceState({}, '', '/' + m[1]), viewGuest(m[1]));
     if ((m = /^\/i\/([a-z0-9]{4,16})$/i.exec(p))) {
       return api('GET', '/invite/' + m[1].toLowerCase()).then(function (r) { go(r.handle ? '/' + r.handle : '/', true); }).catch(function () { go('/', true); });
     }
-    if ((m = /^\/e\/([a-z0-9]{4,16})\/edit$/.exec(p))) return viewEdit(m[1]);
-    if ((m = /^\/e\/([a-z0-9]{4,16})\/scan$/.exec(p))) return viewScan(m[1]);
-    if ((m = /^\/e\/([a-z0-9]{4,16})\/recap$/.exec(p))) return viewRecap(m[1]);
+    if ((m = /^\/e\/([a-z0-9]{4,40})\/edit$/.exec(p))) return viewEdit(m[1]);
+    if ((m = /^\/e\/([a-z0-9]{4,40})\/scan$/.exec(p))) return viewScan(m[1]);
+    if ((m = /^\/e\/([a-z0-9]{4,40})\/recap$/.exec(p))) return viewRecap(m[1]);
     if ((m = /^\/tickets\/([A-Za-z0-9_-]{20,64})$/.exec(p))) return viewTickets(m[1]);
     if ((m = /^\/pass\/([A-Za-z0-9]{6,20})$/.exec(p))) return viewPass(m[1]);
     if (p === '/scan') return viewDoor();

@@ -1145,8 +1145,12 @@ async function api(request, env, url, ctx) {
     need();
     const b = await body(request);
     const f = eventFields(b);
-    let id = code(8);
-    while (await env.DB.prepare('SELECT 1 FROM gl_orgs WHERE handle = ?').bind(id).first()) id = code(8);
+    // Event id: the host's handle + the date, DDMMYY (astradanza281126); a letter added if taken (…281126b)
+    const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(f.starts_at || '') || /^(\d{4})-(\d{2})-(\d{2})/.exec(new Date().toISOString());
+    const base = org.handle.replace(/[^a-z0-9]/g, '').slice(0, 23) + dm[3] + dm[2] + dm[1].slice(2);
+    let id = base;
+    for (let i = 0; i < 26 && (await env.DB.prepare('SELECT 1 FROM gl_events WHERE id = ?').bind(id).first() || await env.DB.prepare('SELECT 1 FROM gl_orgs WHERE handle = ?').bind(id).first()); i++) id = base + 'bcdefghijklmnopqrstuvwxyza'[i];
+    if (await env.DB.prepare('SELECT 1 FROM gl_events WHERE id = ?').bind(id).first()) id = code(8);
     const slug = await eventSlug(env, org.id, b, f.title, id);
     const photos = await ownPhotos(env, org, b.photos);
     await env.DB.prepare(
