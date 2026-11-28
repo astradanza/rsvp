@@ -664,6 +664,15 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_beach_10_free_daniel'))) {
+    await metaSet(env, 'seed_beach_10_free_daniel', new Date().toISOString());
+    // Nov 28: 10 free tickets issued by the host, QR codes emailed to daniel@astradanza.com (a hidden 0 MXN type, not on sale)
+    if (await env.DB.prepare("SELECT 1 FROM gl_events WHERE id = 'beach2811'").first()) {
+      const t = await env.DB.prepare("INSERT INTO gl_ticket_types (event_id, name, price, currency, capacity, active, access_code) VALUES ('beach2811', 'Guest (free)', 0, 'mxn', 10, 0, 'host-free') RETURNING *").first();
+      const order = await env.DB.prepare(`INSERT INTO gl_orders (token, event_id, type_id, qty, name, email, amount, currency) VALUES (?, 'beach2811', ?, 10, 'Astradanza Guest', 'daniel@astradanza.com', 0, 'mxn') RETURNING *`).bind(token(), t.id).first();
+      await fulfillOrder(env, order);
+    }
+  }
   if (!(await metaGet(env, 'seed_beach_close_friends'))) {
     await metaSet(env, 'seed_beach_close_friends', new Date().toISOString());
     // Nov 28: a second secret-link ticket, same as Friends & Family, its own link to follow it (rsvp.fm/astradanza/nov28/friends)
