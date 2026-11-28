@@ -702,6 +702,15 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_beach_invites_1128'))) {
+    await metaSet(env, 'seed_beach_invites_1128', new Date().toISOString());
+    // Nov 28: one free invitation each, QR code by email from astradanza@rsvp.fm (hidden 0 MXN type)
+    const t = await env.DB.prepare("SELECT * FROM gl_ticket_types WHERE event_id = 'beach2811' AND access_code = 'host-free'").first();
+    if (t) for (const [name, email] of [['Beatriz Etzold', 'beatriceetzold@gmail.com'], ['Denise Rensen', 'denisarensen@gmail.com'], ['El Pérez Alejandro', 'elperezmusic@gmail.com']]) {
+      const order = await env.DB.prepare(`INSERT INTO gl_orders (token, event_id, type_id, qty, name, email, amount, currency) VALUES (?, 'beach2811', ?, 1, ?, ?, 0, 'mxn') RETURNING *`).bind(token(), t.id, name, email).first();
+      await fulfillOrder(env, order);
+    }
+  }
   if (!(await metaGet(env, 'seed_beach_10_free_daniel'))) {
     await metaSet(env, 'seed_beach_10_free_daniel', new Date().toISOString());
     // Nov 28: 10 free tickets issued by the host, QR codes emailed to daniel@astradanza.com (a hidden 0 MXN type, not on sale)

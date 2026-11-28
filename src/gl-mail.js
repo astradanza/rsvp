@@ -201,6 +201,19 @@ export async function mailConfirmed(env, { event, org, guest }) {
 export async function mailTickets(env, { event, org, order, count, typeName, amount }) {
   const link = `${appUrl(env)}/tickets/${encodeURIComponent(order.token)}`;
   const where = [event.venue, event.city].filter(Boolean).map(esc).join(', ');
+  // A free ticket the host gives: an invitation, not a sale
+  if (!order.amount) return send(env, {
+    to: order.email, fromHandle: org.handle, fromName: org.name, kind: 'tickets', event_id: event.id, org_id: org.id,
+    subject: `Your invitation · ${event.title}`,
+    body: {
+      kicker: 'Invitation', title: `${esc(org.name)} invites you${count > 1 ? ' (' + count + ' people)' : ''}`,
+      lines: [`<strong>${esc(event.title)}</strong>${when(event) ? '<br>' + esc(when(event)) : ''}${where ? '<br>' + where : ''}`,
+        `Your QR code${count > 1 ? 's' : ''} for the door${count > 1 ? ': one per person, each works once' : ': it works once'}.`],
+      button: { label: count > 1 ? 'Show my QR codes' : 'Show my QR code', href: link },
+      after: ['Keep this email: the button opens your QR code.'],
+      footer: `${esc(org.name)} invited you through rsvp.fm.`
+    }
+  });
   return send(env, {
     to: order.email, fromHandle: org.handle, fromName: org.name, kind: 'tickets', event_id: event.id, org_id: org.id,
     subject: `Your ticket${count > 1 ? 's' : ''} · ${event.title}`,
