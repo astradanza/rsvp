@@ -735,6 +735,15 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_beach_invite_jorgecorral'))) {
+    await metaSet(env, 'seed_beach_invite_jorgecorral', new Date().toISOString());
+    // Nov 28: 1 free ticket for jorgecorral92@icloud.com, QR code by email from astradanza@rsvp.fm
+    const t = await env.DB.prepare("SELECT * FROM gl_ticket_types WHERE event_id = 'beach2811' AND access_code = 'host-free'").first();
+    if (t) {
+      const order = await env.DB.prepare(`INSERT INTO gl_orders (token, event_id, type_id, qty, name, email, amount, currency) VALUES (?, 'beach2811', ?, 1, 'Jorge Corral', 'jorgecorral92@icloud.com', 0, 'mxn') RETURNING *`).bind(token(), t.id).first();
+      await fulfillOrder(env, order);
+    }
+  }
   if (!(await metaGet(env, 'seed_beach_invite_adam_shaffer'))) {
     await metaSet(env, 'seed_beach_invite_adam_shaffer', new Date().toISOString());
     // Nov 28: 4 free invitations for Adam Shaffer, QR codes by email from astradanza@rsvp.fm
