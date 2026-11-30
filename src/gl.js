@@ -735,6 +735,38 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_recap_beach2811_mail'))) {
+    await metaSet(env, 'seed_recap_beach2811_mail', new Date().toISOString());
+    // One-off: email the Nov 28 sales recap to the rsvp.fm admin (daniel@astradanza.com)
+    const e = await env.DB.prepare("SELECT * FROM gl_events WHERE id = 'beach2811'").first();
+    if (e) {
+      const rows = (await env.DB.prepare(`SELECT t.id, t.name, t.price, t.currency, t.capacity, t.access_code,
+          (SELECT COALESCE(SUM(qty),0) FROM gl_orders o WHERE o.type_id = t.id AND o.status = 'paid') AS sold,
+          (SELECT COALESCE(SUM(amount),0) FROM gl_orders o WHERE o.type_id = t.id AND o.status = 'paid') AS amount,
+          (SELECT COUNT(*) FROM gl_orders o WHERE o.type_id = t.id AND o.status = 'paid') AS orders,
+          (SELECT COUNT(*) FROM gl_tickets k WHERE k.type_id = t.id AND k.checked_in_at IS NOT NULL) AS scanned
+        FROM gl_ticket_types t WHERE t.event_id = 'beach2811' ORDER BY t.id`).all()).results;
+      const ref = await env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(qty),0) AS q, COALESCE(SUM(amount),0) AS a FROM gl_orders WHERE event_id = 'beach2811' AND status IN ('refunded','cancelled')`).first();
+      const guests = await env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(1 + plus),0) AS people FROM gl_guests WHERE event_id = 'beach2811' AND status = 'confirmed'`).first().catch(() => null);
+      const gross = rows.reduce((x, r) => x + r.amount, 0), fees = Math.round(gross * 0.1), iva = Math.round(gross * 16 / 116);
+      const m = (v) => money(v, 'mxn');
+      const lines = rows.filter((r) => r.sold || r.orders).map((r) => `• ${r.name} (${money(r.price, r.currency)}): ${r.sold}${r.capacity ? ' / ' + r.capacity : ''} tickets, ${r.orders} orders, ${m(r.amount)}, ${r.scanned} scanned`);
+      const text = [
+        `Sales recap · ${e.title}`, '',
+        `Tickets: ${rows.reduce((x, r) => x + r.sold, 0)} (paid ${rows.filter((r) => r.price > 0).reduce((x, r) => x + r.sold, 0)}, free invitations ${rows.filter((r) => !r.price).reduce((x, r) => x + r.sold, 0)})`,
+        `Scanned at the door: ${rows.reduce((x, r) => x + r.scanned, 0)}`, '',
+        'By category:', ...lines, '',
+        `Total revenue (VAT included): ${m(gross)}`,
+        `− Commission & payment fees (10%): ${m(fees)}`,
+        `− Mexican VAT (IVA 16%, included in prices): ${m(iva)}`,
+        `= Net: ${m(gross - fees - iva)}`, '',
+        ref && ref.n ? `Refunded or cancelled (not counted): ${ref.n} orders, ${ref.q} tickets, ${m(ref.a)}` : 'No refunds.',
+        guests ? `Guestlist (RSVP): ${guests.n} confirmed, ${guests.people} people` : '',
+        '', 'Estimate: VAT = total × 16/116; fees = 10% of the total. Actual Stripe fees are in your Stripe dashboard.'
+      ].filter((x) => x !== null).join('\n');
+      await mailAdmin(env, `Recap · ${e.title}`, text);
+    }
+  }
   if (!(await metaGet(env, 'seed_beach_invite_jorgecorral'))) {
     await metaSet(env, 'seed_beach_invite_jorgecorral', new Date().toISOString());
     // Nov 28: 1 free ticket for jorgecorral92@icloud.com, QR code by email from astradanza@rsvp.fm
