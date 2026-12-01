@@ -6,7 +6,7 @@
 
 import { mailEnabled, mailRsvp, mailConfirmed, mailMessage, mailReset, mailAdmin, adminRecap, mailTickets, mailPass, sendDigests, prefsFor, mailBetaApproved } from './gl-mail.js';
 import { migrateV1 } from './gl-migrate.js';
-import { splitApi, splitterOn } from './gl-split.js';
+import { splitApi, splitterOn, seedSplitDemo } from './gl-split.js';
 import { vapidKeys, validSubscription, pushTo } from './gl-push.js';
 
 const SESSION_DAYS = 60;
@@ -736,6 +736,12 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_split_demo_astradanza'))) {
+    await metaSet(env, 'seed_split_demo_astradanza', new Date().toISOString());
+    // Revenue Splitter simulation: a link-only test event for Astradanza with a ready demo pool
+    const o = await env.DB.prepare("SELECT * FROM gl_orgs WHERE handle = 'astradanza'").first();
+    if (o) await seedSplitDemo(env, o);
+  }
   if (!(await metaGet(env, 'seed_recap_beach2811_mail'))) {
     await metaSet(env, 'seed_recap_beach2811_mail', new Date().toISOString());
     // One-off: email the Nov 28 sales recap to the rsvp.fm admin (daniel@astradanza.com)

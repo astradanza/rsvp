@@ -31,6 +31,26 @@ async function ensure(env) {
 }
 
 // Feature flag: REVENUE_SPLITTER=on, for the admin accounts and the handles in SPLITTER_TEAM (comma-separated)
+// One-off demo data: a link-only test event for a host and a ready pool (3 invited partners, 40/40/20, 300 × 25 €)
+export async function seedSplitDemo(env, org) {
+  await ensure(env);
+  const evId = org.handle.replace(/[^a-z0-9]/g, '') + 'test';
+  if (!(await env.DB.prepare('SELECT 1 FROM gl_events WHERE id = ?').bind(evId).first())) {
+    await env.DB.prepare(`INSERT INTO gl_events (id, org_id, title, starts_at, ends_at, venue, city, details, plus_max, auto_confirm, open, listed, slug, photos, guest_invites, meta_title)
+      VALUES (?, ?, 'Test · Revenue Splitter', '2026-12-20T22:00', '2026-12-21T05:00', 'Test venue', 'Paris', 'Test event for the Revenue Splitter simulation. Not a real event.', 0, 0, 0, 0, 'test-revenue-splitter', '[]', 0, '')`).bind(evId, org.id).run();
+  }
+  if (await env.DB.prepare('SELECT 1 FROM sim_pools WHERE event_id = ?').bind(evId).first()) return;
+  const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (x) => 'abcdefghjkmnpqrstuvwxyz23456789'[x % 31]).join('');
+  const id = 'sp' + rnd().slice(0, 10);
+  await env.DB.prepare(`INSERT INTO sim_pools (id, org_id, event_id, name, event_date, price, currency, capacity, sold, params) VALUES (?, ?, ?, 'Demo · Saturday night', '2026-12-20', 2500, 'eur', 400, 300, ?)`)
+    .bind(id, org.id, evId, JSON.stringify(S.params({}))).run();
+  const ps = [['Luna Collective', 'luna@example.com', 'organizer', 4000, 1], ['Le Hangar (venue)', 'venue@example.com', 'venue', 4000, 0], ['DJ Nova', 'nova@example.com', 'dj', 2000, 0]];
+  let pos = 1;
+  for (const [name, email, role, bp, pr] of ps) {
+    await env.DB.prepare(`INSERT INTO sim_partners (pool_id, email, name, role, pct_bp, principal, token, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, email, name, role, bp, pr, rnd(), pos++).run();
+  }
+}
+
 export function splitterOn(env, org, admins) {
   if (!org || String(env.REVENUE_SPLITTER || '').toLowerCase() !== 'on') return false;
   const team = String(env.SPLITTER_TEAM || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
