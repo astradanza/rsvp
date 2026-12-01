@@ -26,5 +26,14 @@
     "SPLITTER_TEAM": ""
   },
   "send_email": [{ "name": "EMAIL" }],
+  // Worker Previews (branch builds): same settings, the Revenue Splitter simulation on
+  "previews": {
+    "vars": {
+      "ADMIN_EMAIL": "daniel@astradanza.com",
+      "REVENUE_SPLITTER": "on",
+      "SPLITTER_TEAM": ""
+    },
+    "send_email": [{ "name": "EMAIL" }]
+  },
   "observability": { "enabled": true }
 }
