@@ -109,5 +109,4 @@
 
   var api = { DEFAULTS: DEFAULTS, ROLES: ROLES, params: params, validate: validate, compute: compute, statement: statement, addDays: addDays };
   root.RSVPSplitter = api;
-  if (typeof module === 'object' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
