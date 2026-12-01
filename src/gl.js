@@ -6,6 +6,7 @@
 
 import { mailEnabled, mailRsvp, mailConfirmed, mailMessage, mailReset, mailAdmin, adminRecap, mailTickets, mailPass, sendDigests, prefsFor, mailBetaApproved } from './gl-mail.js';
 import { migrateV1 } from './gl-migrate.js';
+import { splitApi, splitterOn } from './gl-split.js';
 import { vapidKeys, validSubscription, pushTo } from './gl-push.js';
 
 const SESSION_DAYS = 60;
@@ -916,7 +917,9 @@ async function api(request, env, url, ctx) {
   const person = org && org._api ? null : await currentPerson(request, env);
   const need = () => { if (!org) fail(401, 'Log in first.'); return org; };
 
-  if (path === '/api/session' && method === 'GET') return json({ org: org ? orgShape(org) : null, person: person ? personShape(person) : null, mail: mailEnabled(env) });
+  if (path === '/api/session' && method === 'GET') return json({ org: org ? { ...orgShape(org), splitter: splitterOn(env, org, ADMINS) } : null, person: person ? personShape(person) : null, mail: mailEnabled(env) });
+  // Revenue Splitter (simulation, behind a flag)
+  const sp = await splitApi({ request, env, url, method, path, seg, org: org && !org._api ? org : null, admins: ADMINS, h: { json, fail, body, str, code } }); if (sp) return sp;
   const tx = await ticketsApi({ request, env, url, method, path, seg, org, person, later }); if (tx) return tx;
 
   // --- push notifications ---
@@ -1872,7 +1875,7 @@ export async function handleGuestlist(request, env, url, ctx) {
   }
   // Static files live in public/gl/; every other path is the app.
   if (/^\/avatars\/\d+\.webp$/.test(url.pathname)) return env.ASSETS.fetch(request);
-  const file = /^\/(app\.js|style\.css|favicon\.svg|favicon\.ico|favicon-32\.png|favicon-48\.png|qrcode\.js|jsqr\.js|sw\.js|manifest\.webmanifest|icon-192\.png|icon-512\.png|apple-touch-icon\.png|badge-72\.png)$/.exec(url.pathname);
+  const file = /^\/(app\.js|style\.css|favicon\.svg|favicon\.ico|favicon-32\.png|favicon-48\.png|qrcode\.js|jsqr\.js|splitter\.js|sw\.js|manifest\.webmanifest|icon-192\.png|icon-512\.png|apple-touch-icon\.png|badge-72\.png)$/.exec(url.pathname);
   const target = new URL(file ? '/gl/' + file[1] : '/gl/', url);
   const res = await env.ASSETS.fetch(new Request(target, request));
   if (file) return res;

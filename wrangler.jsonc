@@ -19,7 +19,12 @@
   // 16:00 UTC every day: guestlist invitation emails (no-op until email sending is on)
   "triggers": { "crons": ["0 16 * * *"] },
   // Who gets the admin emails (new accounts, daily recap); several addresses: comma-separated
-  "vars": { "ADMIN_EMAIL": "daniel@astradanza.com" },
+  "vars": {
+    "ADMIN_EMAIL": "daniel@astradanza.com",
+    // Revenue Splitter simulation: "on" shows it to the admin accounts and to the handles in SPLITTER_TEAM (comma-separated)
+    "REVENUE_SPLITTER": "on",
+    "SPLITTER_TEAM": ""
+  },
   "send_email": [{ "name": "EMAIL" }],
   "observability": { "enabled": true }
 }
