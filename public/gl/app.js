@@ -684,6 +684,174 @@
     }).catch(showError);
   }
 
+  // ---------- Revenue Splitter (SIMULATION: no real money moves) ----------
+  var SPL = window.RSVPSplitter, spState = null;
+  var ROLE_LABEL = { organizer: 'Organizer', venue: 'Venue', dj: 'DJ', other: 'Other' };
+  function m2(cents, cur) { try { return new Intl.NumberFormat('en', { style: 'currency', currency: String(cur || 'eur').toUpperCase(), minimumFractionDigits: 2, maximumFractionDigits: 2 }).format((cents || 0) / 100); } catch (x) { return ((cents || 0) / 100).toFixed(2) + ' ' + String(cur).toUpperCase(); } }
+  function pct2(bp) { return String(Math.round(bp) / 100) + '%'; }
+  function simBanner() { return '<div class="sim-banner" role="note">Simulation — no real money moves</div>'; }
+  function dateTxt(d) { if (!d) return '—'; var x = new Date(d + 'T12:00'); return isNaN(x) ? d : x.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); }
+  function partnerLink(p) { return location.origin + '/split/p/' + p.token; }
+  function statusTag(p) {
+    var t = p.status === 'accepted' ? (p.approved ? 'approved' : 'accepted') : p.status;
+    return '<span class="tag sp-' + t + '">' + t + '</span>';
+  }
+  function splitBox(e) {
+    if (!org || !org.splitter) return '';
+    setTimeout(function () {
+      var el = document.getElementById('split-slot'); if (!el) return;
+      api('GET', '/sim/pools?event=' + encodeURIComponent(e.id)).then(function (j) {
+        el.innerHTML = (j.pools.length ? '<div class="list">' + j.pools.map(function (p) {
+          return '<a class="item" href="/split/' + esc(p.id) + '"><span class="main"><span class="t">' + esc(p.name) + '</span><span class="m">' + p.partners + ' partners · ' + m2(p.price, p.currency) + ' · ' + (p.cancelled ? 'cancelled' : p.locked ? 'split locked' : 'split open') + '</span></span><span class="s">→</span></a>';
+        }).join('') + '</div>' : '<p class="quiet small">Share this event\'s revenue between partners: organizers, venue, DJs.</p>') +
+          '<div class="acts"><a class="btn small line" href="/split/new?event=' + esc(e.id) + '">Create a pool</a></div>';
+      }).catch(function (x) { el.textContent = x.message; });
+    }, 0);
+    return '<div class="box"><span class="sc">Revenue Splitter · Simulation</span><div id="split-slot"><p class="quiet small">…</p></div></div>';
+  }
+  function viewSplitList() {
+    if (!org) return go('/login?next=/split', true);
+    header(); setNav('events'); loading();
+    api('GET', '/sim/pools').then(function (j) {
+      main.innerHTML = simBanner() + '<div class="stack lg"><div class="toolbar"><h1>Revenue Splitter</h1><a class="btn small" href="/split/new">New pool</a></div>' +
+        '<p class="quiet">Various partners, one ticket sale: the revenue is shared automatically between organizers, venue and DJs. This is a simulation.</p>' +
+        (j.pools.length ? '<div class="list">' + j.pools.map(function (p) {
+          return '<a class="item" href="/split/' + esc(p.id) + '"><span class="main"><span class="t">' + esc(p.name) + '</span><span class="m">' + esc(dateTxt(p.event_date)) + ' · ' + p.partners + ' partners · ' + (p.locked ? 'locked' : 'open') + '</span></span><span class="s">→</span></a>';
+        }).join('') + '</div>' : '<p class="quiet small">No pool yet.</p>') + '</div>';
+    }).catch(showError);
+  }
+  function viewSplitNew() {
+    if (!org) return go('/login?next=/split/new', true);
+    header(); setNav('events'); loading();
+    var evId = new URLSearchParams(location.search).get('event') || '';
+    (evId ? api('GET', '/events/' + evId).then(function (j) { return j.event; }) : Promise.resolve(null)).then(function (e) {
+      main.innerHTML = simBanner() + '<div class="stack lg"><div class="stack"><p class="sc">Revenue Splitter</p><h1>New pool</h1>' + (e ? '<p class="quiet">For ' + esc(e.title) + '</p>' : '') + '</div>' +
+        '<form id="f-spnew" class="stack">' + (e ? '<input type="hidden" name="event_id" value="' + esc(e.id) + '">' : '') +
+        '<label><span>Name</span><input name="name" required maxlength="100" value="' + esc(e ? e.title : '') + '"></label>' +
+        '<label><span>Date</span><input name="event_date" type="date" required value="' + esc(e && e.starts_at ? String(e.starts_at).slice(0, 10) : '') + '"></label>' +
+        '<div class="row2"><label><span>Ticket price</span><input name="price" inputmode="decimal" required placeholder="25"></label>' +
+        '<label><span>Currency</span><select name="currency"><option value="eur">EUR</option><option value="mxn">MXN</option><option value="usd">USD</option><option value="gbp">GBP</option></select></label></div>' +
+        '<label><span>Capacity</span><input name="capacity" type="number" min="1" required placeholder="400"></label>' +
+        '<label class="check"><input type="checkbox" name="with_me" checked><span>' + esc(org.name) + ' takes part as an organizer (principal partner)</span></label>' +
+        '<p class="err" hidden></p><button class="btn" type="submit">Create the pool</button></form></div>';
+    }).catch(showError);
+  }
+  function viewSplit(id) {
+    if (!org) return go('/login?next=' + encodeURIComponent('/split/' + id), true);
+    header(); setNav('events'); loading();
+    api('GET', '/sim/pools/' + id).then(function (d) { spState = d; renderSplit(); }).catch(showError);
+  }
+  function renderSplit() {
+    var d = spState, P = d.pool, st = d.state, cur = P.currency;
+    var stateLine = P.locked ? '<span class="tag sp-approved">locked</span> Every partner approved this split.' :
+      !st.valid ? '<span class="tag sp-declined">invalid</span> ' + esc(st.errors[0] || '') :
+      '<span class="tag">open</span> Approved by ' + st.approved + ' of ' + st.count + ' partners.';
+    var h = simBanner() + '<div class="stack lg">' +
+      '<div class="stack"><p class="sc"><a href="' + (P.event ? '/e/' + esc(P.event.id) : '/split') + '">← ' + (P.event ? esc(P.event.title) : 'Pools') + '</a> · Revenue Splitter</p><h1>' + esc(P.name) + '</h1>' +
+      '<p class="quiet">' + esc(dateTxt(P.event_date)) + ' · ' + m2(P.price, cur) + ' a ticket · ' + P.capacity + ' capacity</p></div>' +
+      // partners
+      '<section class="stack"><h2 class="sp-h">Partners</h2><div class="list">' + d.partners.map(function (p) {
+        var demo = p.status === 'invited' ? '<button class="link small" data-act="spact" data-id="' + p.id + ':accept">Accept</button><button class="link small" data-act="spact" data-id="' + p.id + ':decline">Decline</button>' :
+          p.status === 'accepted' ? (p.approved ? '<button class="link small" data-act="spact" data-id="' + p.id + ':unapprove">Withdraw approval</button>' : '<button class="link small" data-act="spact" data-id="' + p.id + ':approve"' + (st.valid ? '' : ' disabled') + '>Approve</button>') :
+          '<button class="link small" data-act="spact" data-id="' + p.id + ':accept">Accept</button>';
+        return '<div class="item sp-partner"><span class="main"><span class="t">' + esc(p.name) + (p.principal ? ' <span class="tag">principal</span>' : '') + ' ' + statusTag(p) + '</span>' +
+          '<span class="m">' + esc(ROLE_LABEL[p.role] || p.role) + (p.handle ? ' · @' + esc(p.handle) : '') + (p.email && !p.handle ? ' · ' + esc(p.email) : '') + '</span>' +
+          '<span class="sp-demo"><span class="quiet small">As this partner:</span> ' + demo + '</span></span>' +
+          '<span class="s sp-links"><button class="link small" data-act="copytext" data-id="' + esc(partnerLink(p)) + '">Copy link</button><a class="link small" href="/split/p/' + esc(p.token) + '" target="_blank">Open</a>' +
+          (p.principal ? '' : '<button class="link small" data-act="spdel" data-id="' + p.id + '">Remove</button>') + '</span></div>';
+      }).join('') + '</div>' +
+      '<form id="f-spinvite" class="sp-invite"><input name="who" required placeholder="rsvp.fm handle or email" autocapitalize="none"><select name="role"><option value="organizer">Organizer</option><option value="venue">Venue</option><option value="dj">DJ</option><option value="other">Other</option></select><button class="btn small" type="submit">Invite</button><p class="err" hidden></p></form>' +
+      '<p class="quiet small">Each partner gets a private link to accept, approve the split and follow sales. In the simulation no email is sent: copy the link, or act as the partner with the buttons above.</p></section>' +
+      // split
+      '<section class="stack"><h2 class="sp-h">Split</h2><p class="small">' + stateLine + '</p>' +
+      '<form id="f-spsplit" class="stack"><div class="sp-table"><div class="sp-tr sp-th"><span>Partner</span><span>Role</span><span>Fixed, paid first</span><span>% of the rest</span><span>Principal</span></div>' +
+      d.partners.filter(function (p) { return p.status !== 'declined'; }).map(function (p) {
+        return '<div class="sp-tr"><span>' + esc(p.name) + '</span><span><select name="role_' + p.id + '">' + ['organizer', 'venue', 'dj', 'other'].map(function (r) { return '<option value="' + r + '"' + (p.role === r ? ' selected' : '') + '>' + ROLE_LABEL[r] + '</option>'; }).join('') + '</select></span>' +
+          '<span><input name="fixed_' + p.id + '" inputmode="decimal" value="' + (p.fixed ? (p.fixed / 100) : '') + '" placeholder="0"></span>' +
+          '<span><input name="pct_' + p.id + '" inputmode="decimal" value="' + (p.pct_bp ? p.pct_bp / 100 : '') + '" placeholder="0" class="sp-pct"></span>' +
+          '<span><input type="radio" name="principal" value="' + p.id + '"' + (p.principal ? ' checked' : '') + ' aria-label="Principal"></span></div>';
+      }).join('') + '</div><p class="small" id="sp-total"></p>' +
+      '<p class="quiet small">Percentages share what is left after the fixed amounts and must total exactly 100%. Rounding remainders go to the principal partner. Saving resets every approval.</p>' +
+      '<p class="err" hidden></p><div class="acts"><button class="btn small" type="submit">Save the split</button></div></form></section>' +
+      // simulator
+      '<section class="stack"><h2 class="sp-h">Simulator</h2>' +
+      '<div class="sp-sim"><label><span>Tickets sold</span><input id="sp-sold" type="range" min="0" max="' + Math.max(1, P.capacity) + '" value="' + P.sold + '"></label><input id="sp-soldn" type="number" min="0" max="' + P.capacity + '" value="' + P.sold + '" aria-label="Tickets sold"></div>' +
+      '<label class="check"><input type="checkbox" id="sp-cancel"' + (P.cancelled ? ' checked' : '') + '><span>Scenario: the event is cancelled</span></label>' +
+      '<div id="sp-results"></div>' +
+      '<details class="sp-params"><summary class="small">Parameters</summary><form id="f-spparams" class="stack" style="margin-top:12px"><div class="sp-grid">' +
+      [['fee_pct', 'Payment fees %', P.params.fee_pct], ['fee_fixed', 'Payment fees per ticket', P.params.fee_fixed / 100], ['commission_pct', 'rsvp.fm commission %', P.params.commission_pct], ['reserve_pct', 'Reserve %', P.params.reserve_pct], ['payout_days', 'Payout: days after the event', P.params.payout_days], ['reserve_days', 'Reserve release: days after', P.params.reserve_days]].map(function (x) {
+        return '<label><span>' + x[1] + '</span><input name="' + x[0] + '" inputmode="decimal" value="' + x[2] + '"></label>';
+      }).join('') + '</div><div class="acts"><button class="btn small line" type="submit">Apply</button></div><p class="quiet small">Changing the parameters resets every approval.</p></form></details></section>' +
+      '<div class="acts"><button class="link small" data-act="spdelpool">Delete this pool</button></div></div>';
+    main.innerHTML = h;
+    var sold = document.getElementById('sp-sold'), soldn = document.getElementById('sp-soldn');
+    var push = function (v) { v = Math.max(0, Math.min(P.capacity, parseInt(v, 10) || 0)); P.sold = v; sold.value = v; soldn.value = v; renderSim(); clearTimeout(renderSplit.t); renderSplit.t = setTimeout(function () { api('PATCH', '/sim/pools/' + P.id, { sold: v }).catch(function () {}); }, 400); };
+    sold.addEventListener('input', function () { push(sold.value); });
+    soldn.addEventListener('input', function () { push(soldn.value); });
+    document.getElementById('sp-cancel').addEventListener('change', function (ev) { P.cancelled = ev.target.checked; renderSim(); api('PATCH', '/sim/pools/' + P.id, { cancelled: P.cancelled }).catch(function () {}); });
+    var form = document.getElementById('f-spsplit');
+    var total = function () {
+      var t = 0; form.querySelectorAll('.sp-pct').forEach(function (i) { t += Math.round((parseFloat(String(i.value).replace(',', '.')) || 0) * 100); });
+      var el = document.getElementById('sp-total'); el.innerHTML = 'Total: <b>' + pct2(t) + '</b>' + (t === 10000 ? ' ✓' : ' — must be exactly 100%'); el.className = 'small ' + (t === 10000 ? '' : 'err');
+    };
+    form.addEventListener('input', total); total();
+    renderSim();
+  }
+  function simTable(c, partners, cur, focusId) {
+    var by = {}; c.shares.forEach(function (s) { by[s.id] = s; });
+    var rows = [['Gross sales', c.sold + ' × ' + m2(c.price, cur), c.gross], ['Payment fees (estimate)', c.params.fee_pct + '% + ' + m2(c.params.fee_fixed, cur) + ' a ticket', -c.fees], ['rsvp.fm commission', c.params.commission_pct + '%', -c.commission], ['Reserve, paid later', c.params.reserve_pct + '%', -c.reserve]];
+    var h = '';
+    if (c.cancelled) {
+      h += '<div class="sp-cancelled"><b>Event cancelled.</b> Every buyer is refunded ' + m2(c.price, cur) + ' a ticket: ' + m2(c.refunds, cur) + ' in total. Nothing is paid out to partners. Payment fees that cannot be recovered: ' + m2(c.fees_lost, cur) + '.</div>';
+    } else {
+      h += '<div class="sp-lines">' + rows.map(function (r) { return '<div class="bd-row"><span>' + r[0] + ' <i class="quiet">' + esc(r[1]) + '</i></span><span>' + (r[2] < 0 ? '− ' + m2(-r[2], cur) : m2(r[2], cur)) + '</span></div>'; }).join('') +
+        '<div class="bd-row bd-net"><span>Net to split</span><span>' + m2(c.net, cur) + '</span></div></div>';
+    }
+    if (!c.valid) h += '<p class="err small">' + esc(c.errors[0] || '') + ' The shares below are indicative.</p>';
+    if (c.shortfall) h += '<p class="err small">The fixed amounts are not covered: ' + m2(c.shortfall, cur) + ' missing.</p>';
+    h += '<div class="sp-table sp-shares"><div class="sp-tr sp-th"><span>Partner</span><span>Terms</span><span>Paid ' + esc(c.payout_date ? dateTxt(c.payout_date) : 'after the event') + '</span><span>Reserve ' + esc(c.reserve_date ? dateTxt(c.reserve_date) : '') + '</span><span>Total</span></div>' +
+      partners.filter(function (p) { return p.status !== 'declined'; }).map(function (p) {
+        var s = by[p.id] || { net_share: 0, reserve_share: 0, total: 0, pct_of_net: 0 };
+        var terms = [p.fixed ? m2(p.fixed, cur) + ' fixed' : '', p.pct_bp ? pct2(p.pct_bp) : ''].filter(Boolean).join(' + ') || '—';
+        return '<div class="sp-tr' + (p.id === focusId ? ' sp-me' : '') + '"><span>' + esc(p.name) + (c.principal_id === p.id ? ' <i class="quiet small">principal</i>' : '') + '</span><span>' + esc(terms) + '</span><span>' + m2(s.net_share, cur) + '</span><span>' + m2(s.reserve_share, cur) + '</span><span><b>' + m2(s.total, cur) + '</b> <i class="quiet small">' + (s.pct_of_net || 0).toFixed(1) + '%</i></span></div>';
+      }).join('') + '</div>';
+    if (!c.cancelled && c.dust) h += '<p class="quiet small">Rounding: ' + m2(c.dust, cur) + ' went to the principal partner.</p>';
+    return h;
+  }
+  function renderSim() {
+    var d = spState, P = d.pool, el = document.getElementById('sp-results'); if (!el) return;
+    var c = SPL.compute({ price: P.price, sold: P.sold, currency: P.currency, event_date: P.event_date, cancelled: P.cancelled, params: P.params,
+      partners: d.partners.map(function (p) { return { id: p.id, role: p.role, status: p.status, pct_bp: p.pct_bp, fixed: p.fixed, principal: p.principal }; }) });
+    el.innerHTML = simTable(c, d.partners, P.currency);
+  }
+  // Partner view: private link, no account
+  function viewSplitPartner(tok) {
+    header('guest'); loading();
+    var load = function () {
+      return api('GET', '/sim/p/' + tok).then(function (d) {
+        var P = d.pool, me = d.me, cur = P.currency, c = d.calc, s = c.shares.filter(function (x) { return x.id === me.id; })[0] || { total: 0, net_share: 0, reserve_share: 0, pct_of_net: 0 };
+        var st = d.state, invited = me.status === 'invited', declined = me.status === 'declined';
+        var h = simBanner() + '<div class="stack lg"><div class="stack"><p class="sc">Revenue Splitter · ' + esc(P.host ? P.host.name : '') + '</p><h1>' + esc(P.name) + '</h1>' +
+          '<p class="quiet">' + esc(dateTxt(P.event_date)) + ' · you take part as <b>' + esc(ROLE_LABEL[me.role] || me.role) + '</b></p></div>';
+        if (invited) h += '<div class="box"><span class="sc">Invitation</span><p>' + esc(P.host ? P.host.name : 'The organizer') + ' invites you to share the revenue of this event.</p><div class="acts"><button class="btn small" data-act="spme" data-id="' + esc(tok) + ':accept">Accept</button><button class="btn small line" data-act="spme" data-id="' + esc(tok) + ':decline">Decline</button></div></div>';
+        if (declined) h += '<div class="box"><p>You declined this invitation.</p><div class="acts"><button class="btn small line" data-act="spme" data-id="' + esc(tok) + ':accept">Accept after all</button></div></div>';
+        if (!invited && !declined) {
+          h += '<div class="rp-kpis"><div><b>' + m2(s.total, cur) + '</b><span>Your share</span><i>' + (s.pct_of_net || 0).toFixed(1) + '% of what is split</i></div><div><b>' + c.sold + '</b><span>Tickets sold</span><i>of ' + P.capacity + '</i></div>' +
+            '<div><b>' + m2(c.gross, cur) + '</b><span>Gross sales</span><i>' + (c.cancelled ? 'refunded' : 'live') + '</i></div><div><b>' + esc(c.payout_date ? dateTxt(c.payout_date) : '—') + '</b><span>Payout (estimate)</span><i>reserve ' + esc(c.reserve_date ? dateTxt(c.reserve_date) : '') + '</i></div></div>';
+          h += '<div class="box"><span class="sc">The split</span><p class="small">' + (P.locked ? '<span class="tag sp-approved">locked</span> Every partner approved.' : !st.valid ? '<span class="tag sp-declined">not ready</span> ' + esc(st.errors[0] || '') : 'Approved by ' + st.approved + ' of ' + st.count + ' partners.') + '</p>' +
+            (me.approved ? '<p class="small">You approved this split.</p>' : st.valid ? '<div class="acts"><button class="btn small" data-act="spme" data-id="' + esc(tok) + ':approve">Approve the split</button></div>' : '') + '</div>';
+          h += simTable(c, d.partners, cur, me.id);
+          h += '<div class="acts"><a class="btn small line" href="/api/sim/p/' + esc(tok) + '/statement.csv">Download my statement (CSV)</a></div>';
+        }
+        h += '<p class="quiet small">Figures update live as tickets sell. In this simulation no money moves; payouts would go to your connected payout account.</p></div>';
+        main.innerHTML = h;
+      });
+    };
+    load().catch(showError);
+    clearInterval(viewSplitPartner.t);
+    viewSplitPartner.t = setInterval(function () { if (/^\/split\/p\//.test(location.pathname) && !document.hidden) load().catch(function () {}); else if (!/^\/split\/p\//.test(location.pathname)) clearInterval(viewSplitPartner.t); }, 10000);
+  }
+
   // ---------- organizer: beta features ----------
   function betaBox() {
     if (org.beta_requested) return '<div class="box"><span class="sc">Beta</span><p class="quiet small">Request sent. We read every one and get back to you by email.</p></div>';
@@ -756,6 +924,7 @@
       }
       h += '<p class="quiet small">Your page: <a href="/' + esc(org.handle) + '">' + esc(location.host + '/' + org.handle) + '</a></p>';
       if (!org.beta) h += betaBox();
+      if (org.splitter) h += '<p class="quiet small"><a href="/split">Revenue Splitter (simulation)</a></p>';
       main.innerHTML = h + '</div>';
     }).catch(showError);
   }
@@ -864,6 +1033,7 @@
       (e.starts_at ? '<p class="when">' + esc(whenLine(e)) + '</p>' : '') +
       ([e.venue, e.city].filter(Boolean).length ? '<p class="quiet">' + esc([e.venue, e.city].filter(Boolean).join(', ')) + '</p>' : '') + '</div>' +
       (eventOver(e) ? '<a class="rp-banner" href="/e/' + esc(e.id) + '/report"><span class="sc">The event is over</span><b>See the report →</b><span class="quiet small">Attendance, sales by category, revenue, arrivals at the door, audience.</span></a>' : '') +
+      splitBox(e) +
       '<div class="box"><span class="sc">Link for your guests</span><span class="linkline">' + esc(url.replace(/^https?:\/\//, '')) + '</span>' +
       '<div class="acts"><button class="btn small" data-act="copylink" data-id="' + esc(url) + '">Copy link</button>' +
       (navigator.share ? '<button class="btn small line" data-act="sharelink" data-id="' + esc(url) + '">Share…</button>' : '') +
@@ -1414,6 +1584,11 @@
     if (act === 'coverphoto') { var pl = formPhotos().filter(function (u) { return u !== id; }); pl.unshift(id); setFormPhotos(pl); return; }
     if (act === 'accounts') { accountsMenu(); return; }
     if (act === 'recapreload') { viewRecap(id); return; }
+    if (act === 'copytext') return copy(id, 'Link copied.');
+    if (act === 'spact') { var pa = id.split(':'); b.disabled = true; api('POST', '/sim/pools/' + spState.pool.id + '/partners/' + pa[0] + '/act', { action: pa[1] }).then(function (d) { spState = d; renderSplit(); }).catch(function (x) { b.disabled = false; say(x.message); }); return; }
+    if (act === 'spdel') { if (b.getAttribute('data-sure') !== '1') { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to remove'; return; } api('DELETE', '/sim/pools/' + spState.pool.id + '/partners/' + id).then(function (d) { spState = d; renderSplit(); }).catch(function (x) { say(x.message); }); return; }
+    if (act === 'spdelpool') { if (b.getAttribute('data-sure') !== '1') { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to delete this pool'; return; } var back = spState.pool.event ? '/e/' + spState.pool.event.id : '/split'; api('DELETE', '/sim/pools/' + spState.pool.id).then(function () { go(back); }).catch(function (x) { say(x.message); }); return; }
+    if (act === 'spme') { var pm = id.split(':'); b.disabled = true; api('POST', '/sim/p/' + pm[0], { action: pm[1] }).then(function () { viewSplitPartner(pm[0]); }).catch(function (x) { b.disabled = false; say(x.message); }); return; }
     if (act === 'print') { window.print(); return; }
     if (act === 'apinew') { b.disabled = true; api('POST', '/tokens', { name: 'WhatsApp assistant' }).then(function (r) { b.disabled = false; loadTokens(r.token); }).catch(function (e) { b.disabled = false; say(e.message); }); return; }
     if (act === 'apidel') {
@@ -1575,6 +1750,19 @@
         if (j.org) org = j.org; else { person = j.person; org = null; }
         go(safeNext || (j.org ? '/' : '/me'), true);
       }).catch(fail);
+    } else if (f.id === 'f-spnew') {
+      api('POST', '/sim/pools', d).then(function (j) { go('/split/' + j.pool.id); }).catch(fail);
+    } else if (f.id === 'f-spinvite') {
+      api('POST', '/sim/pools/' + spState.pool.id + '/partners', d).then(function (j) { spState = j; renderSplit(); say('Invited. Copy their link, or act as them below.'); }).catch(fail);
+    } else if (f.id === 'f-spsplit') {
+      var items = spState.partners.filter(function (p) { return p.status !== 'declined'; }).map(function (p) {
+        return { id: p.id, role: d['role_' + p.id], pct_bp: Math.round((parseFloat(String(d['pct_' + p.id] || '0').replace(',', '.')) || 0) * 100), fixed: Math.round((parseFloat(String(d['fixed_' + p.id] || '0').replace(',', '.')) || 0) * 100) };
+      });
+      api('PUT', '/sim/pools/' + spState.pool.id + '/split', { partners: items, principal: Number(d.principal) }).then(function (j) { spState = j; renderSplit(); say(j.state.valid ? 'Split saved. Every partner must approve it again.' : 'Saved as a draft: ' + j.state.errors[0]); }).catch(fail);
+    } else if (f.id === 'f-spparams') {
+      var pr = {}; ['fee_pct', 'commission_pct', 'reserve_pct', 'payout_days', 'reserve_days'].forEach(function (k) { pr[k] = parseFloat(String(d[k]).replace(',', '.')); });
+      pr.fee_fixed = Math.round((parseFloat(String(d.fee_fixed).replace(',', '.')) || 0) * 100);
+      api('PATCH', '/sim/pools/' + spState.pool.id, { params: pr }).then(function (j) { spState = j; renderSplit(); say('Parameters applied. Approvals were reset.'); }).catch(fail);
     } else if (f.id === 'f-beta') {
       d.interests = BETA.interests.map(function (x) { return x[0]; }).filter(function (k) { return d['int_' + k]; });
       api('POST', '/beta/request', d).then(function (j) { org = j.org; say('Request sent.'); viewBeta(); window.scrollTo(0, 0); }).catch(fail);
@@ -1667,6 +1855,10 @@
     if (p === '/forgot') return viewForgot();
     if (p === '/reset') return viewReset();
     if (p === '/signup') return org ? go('/', true) : viewSignup();
+    if (p === '/split') return viewSplitList();
+    if (p === '/split/new') return viewSplitNew();
+    if ((m = /^\/split\/p\/([a-z0-9]{10,40})$/.exec(p))) return viewSplitPartner(m[1]);
+    if ((m = /^\/split\/(sp[a-z0-9]{6,20})$/.exec(p))) return viewSplit(m[1]);
     if (p === '/account') return viewAccount();
     if (p === '/account/beta') return viewBeta();
     if (p === '/account/beta/decide') return viewBetaDecide();
