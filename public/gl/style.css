@@ -414,3 +414,9 @@ body[data-theme] label.tix-special>span.ts-main,body[data-theme] label.tix-speci
 }
 .rp-kpis b{font-size:clamp(22px,4.2vw,30px);white-space:nowrap}
 @media (min-width:640px){.rp-kpis.small.two{grid-template-columns:repeat(2,1fr)}}
+/* loading tagline (host side): letters ripple in, then breathe */
+.tagline{margin-top:14px;text-align:center;pointer-events:none;font:500 10px/1 var(--text);letter-spacing:.32em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.tagline span{display:inline-block;opacity:0;transform:translateY(6px);animation:tg-in .5s cubic-bezier(.2,.7,.2,1) forwards,tg-wave 2.4s ease-in-out 1.8s infinite}
+@keyframes tg-in{to{opacity:1;transform:none}}
+@keyframes tg-wave{0%,100%{opacity:1;transform:none}50%{opacity:.35;transform:translateY(-2px)}}
+@media (prefers-reduced-motion:reduce){.tagline span{animation:none;opacity:1;transform:none}}

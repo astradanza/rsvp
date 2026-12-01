@@ -129,7 +129,9 @@
   var fileSafe = function (s) { return String(s).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'list'; };
 
   // Back office pages use the house look; guest-facing pages wear the organizer's theme.
+  var hdrKind = '';
   function header(kind) {
+    hdrKind = kind || '';
     var h = '<a class="wordmark" href="/">rsvp<em>.fm</em></a>';
     if (kind === 'guest') h += person ? '<nav class="nav"><a href="/me" data-nav="me">Feed</a></nav>' : '<span class="sc">Guestlist</span>';
     else if (org) h += '<nav class="nav"><a href="/" data-nav="events">Events</a><a href="/community" data-nav="community">Community</a><a href="/account" data-nav="account">Page</a></nav>';
@@ -159,7 +161,14 @@
     }).catch(function (e) { m.innerHTML = '<p class="err small">' + esc(e.message) + '</p>'; });
   }
   function setNav(name) { Array.prototype.forEach.call(hdr.querySelectorAll('[data-nav]'), function (a) { a.classList.toggle('on', a.getAttribute('data-nav') === name); }); }
-  function loading() { main.innerHTML = '<p class="quiet center">Loading…</p>'; }
+  // Host side only: a small tagline that ripples at the bottom while a page loads
+  var TAGLINE = 'running spontaneous ventures properly';
+  function loading() {
+    var tag = org && hdrKind !== 'guest' ? '<div class="tagline" aria-hidden="true">' + TAGLINE.split('').map(function (ch, i) {
+      return '<span style="animation-delay:' + (i * 45) + 'ms">' + (ch === ' ' ? '&nbsp;' : esc(ch)) + '</span>';
+    }).join('') + '</div>' : '';
+    main.innerHTML = '<p class="quiet center">Loading…</p>' + tag;
+  }
   function showError(e) { main.innerHTML = '<div class="stack center"><p class="when">' + esc(e.message) + '</p><p><a href="/">Back</a></p></div>'; }
 
   // ---------- welcome, sign up, log in ----------
