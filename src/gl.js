@@ -256,7 +256,7 @@ async function tokenOrg(request, env) {
 // What a token may do: read events, guests and sales; send invitations and messages; adjust a ticket's stock or sale. Never refunds, payments, account or tokens.
 const API_ALLOWED = [
   ['GET', /^\/api\/session$/], ['GET', /^\/api\/events$/], ['GET', /^\/api\/events\/[a-z0-9]+$/],
-  ['GET', /^\/api\/events\/[a-z0-9]+\/tickets(\/recap)?$/], ['GET', /^\/api\/events\/[a-z0-9]+\/views$/],
+  ['GET', /^\/api\/events\/[a-z0-9]+\/tickets(\/recap)?$/], ['GET', /^\/api\/events\/[a-z0-9]+\/views$/], ['GET', /^\/api\/events\/[a-z0-9]+\/report$/],
   ['POST', /^\/api\/events\/[a-z0-9]+\/invite$/], ['POST', /^\/api\/events\/[a-z0-9]+\/message$/],
   ['PATCH', /^\/api\/events\/[a-z0-9]+\/tickets\/\d+$/]
 ];
@@ -1320,6 +1320,31 @@ async function api(request, env, url, ctx) {
     }
     // Updates: posted on the event page; emailed (and pushed) to the guests only when asked
     // Visits: per day and per country
+    // Event report: everything that happened, for the page shown once the event is over (sales may go on)
+    if (seg[2] === 'report' && method === 'GET') {
+      const all = (sql, ...v) => env.DB.prepare(sql).bind(...v).all().then((r) => r.results);
+      const types = await all(`SELECT id, name, price, currency, capacity, access_code FROM gl_ticket_types WHERE event_id = ? ORDER BY id`, e.id);
+      const orders = await all(`SELECT type_id, qty, amount, currency, ref, COALESCE(paid_at, created_at) AS at FROM gl_orders WHERE event_id = ? AND status = 'paid' ORDER BY at`, e.id);
+      const refunded = await env.DB.prepare(`SELECT COUNT(*) AS orders, COALESCE(SUM(qty), 0) AS qty, COALESCE(SUM(amount), 0) AS amount FROM gl_orders WHERE event_id = ? AND status IN ('refunded', 'cancelled')`).bind(e.id).first();
+      const tickets = await all(`SELECT type_id, checked_in_at FROM gl_tickets WHERE event_id = ?`, e.id);
+      const guests = await all(`SELECT status, plus, ref, created_at FROM gl_guests WHERE event_id = ?`, e.id);
+      const days = await all('SELECT day, SUM(n) AS n FROM gl_views WHERE event_id = ? GROUP BY day ORDER BY day', e.id);
+      const countries = await all('SELECT country, SUM(n) AS n FROM gl_views WHERE event_id = ? GROUP BY country ORDER BY n DESC', e.id);
+      const refs = await all('SELECT code, label, visits FROM gl_refs WHERE event_id = ? ORDER BY id', e.id);
+      const photo = photosOf(e)[0] || '';
+      return json({
+        event: { id: e.id, title: e.title, starts_at: e.starts_at, ends_at: e.ends_at, venue: e.venue, city: e.city, photo, link: url.origin + '/' + org.handle + '/' + (e.slug || e.id) },
+        org: { name: org.name, handle: org.handle },
+        types: types.map((t) => ({ id: t.id, name: t.access_code === 'host-free' ? 'Invitations (free)' : t.name, price: t.price, currency: t.currency, label: money(t.price, t.currency), capacity: t.capacity || 0, secret: !!t.access_code && t.access_code !== 'host-free', free: t.access_code === 'host-free' || !t.price })),
+        orders: orders.map((o) => [o.at, o.type_id, o.qty, o.amount, o.ref || '']),
+        scans: tickets.filter((t) => t.checked_in_at).map((t) => [t.checked_in_at, t.type_id]),
+        issued: tickets.reduce((m, t) => { m[t.type_id] = (m[t.type_id] || 0) + 1; return m; }, {}),
+        refunded: { orders: refunded.orders || 0, qty: refunded.qty || 0, amount: refunded.orders ? money(refunded.amount, (types[0] || {}).currency || 'mxn') : '' },
+        guests: { total: guests.length, confirmed: guests.filter((g) => g.status === 'confirmed').length, people: guests.filter((g) => g.status === 'confirmed').reduce((a, g) => a + 1 + (g.plus || 0), 0), pending: guests.filter((g) => g.status === 'pending').length, declined: guests.filter((g) => g.status === 'declined').length, at: guests.map((g) => g.created_at) },
+        views: { total: days.reduce((a, d) => a + d.n, 0), days, countries },
+        refs
+      });
+    }
     if (seg[2] === 'views' && method === 'GET') {
       const days = (await env.DB.prepare('SELECT day, SUM(n) AS n FROM gl_views WHERE event_id = ? GROUP BY day ORDER BY day').bind(e.id).all()).results;
       const countries = (await env.DB.prepare('SELECT country, SUM(n) AS n FROM gl_views WHERE event_id = ? GROUP BY country ORDER BY n DESC').bind(e.id).all()).results;

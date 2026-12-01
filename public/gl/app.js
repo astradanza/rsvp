@@ -396,6 +396,103 @@
       main.innerHTML = h;
     }).catch(showError);
   }
+  // Event report: shown once the event is over (sales may still go on). Charts are plain SVG, printable.
+  function eventOver(e) {
+    var end = e.ends_at ? new Date(e.ends_at) : e.starts_at ? new Date(new Date(e.starts_at).getTime() + 12 * 3600e3) : null;
+    return !!end && !isNaN(end) && Date.now() > end.getTime();
+  }
+  function utc(s) { return new Date(String(s).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z')); }
+  function dayKey(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function barsSvg(items, opts) {
+    // items: [{label, v, v2?}] → vertical bars (v2 = lighter stacked part)
+    opts = opts || {};
+    var W = 640, H = 170, pad = 22, n = items.length || 1, gap = n > 40 ? 1 : 3, bw = Math.max(2, (W - gap * (n - 1)) / n);
+    var max = Math.max.apply(null, items.map(function (x) { return (x.v || 0) + (x.v2 || 0); }).concat([1]));
+    var every = Math.ceil(n / (opts.labels || 8));
+    var g = items.map(function (x, i) {
+      var h1 = (x.v || 0) / max * (H - pad - 14), h2 = (x.v2 || 0) / max * (H - pad - 14), X = i * (bw + gap);
+      return '<g><title>' + esc(x.title || x.label) + ': ' + (x.v || 0) + (x.v2 ? ' + ' + x.v2 : '') + '</title>' +
+        (h2 ? '<rect x="' + X.toFixed(1) + '" y="' + (H - pad - h1 - h2).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h2.toFixed(1) + '" class="b2"/>' : '') +
+        '<rect x="' + X.toFixed(1) + '" y="' + (H - pad - h1).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(h1, x.v ? 1 : 0).toFixed(1) + '" class="b1"/>' +
+        (i % every === 0 || i === n - 1 && n < 14 ? '<text x="' + (X + bw / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(x.label) + '</text>' : '') +
+        (x.peak ? '<text x="' + (X + bw / 2).toFixed(1) + '" y="' + Math.max(10, H - pad - h1 - h2 - 4).toFixed(1) + '" text-anchor="middle" class="pk">' + ((x.v || 0) + (x.v2 || 0)) + '</text>' : '') + '</g>';
+    }).join('');
+    return '<svg class="rp-chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="' + esc(opts.aria || 'chart') + '"><line x1="0" x2="' + W + '" y1="' + (H - pad) + '" y2="' + (H - pad) + '" class="ax"/>' + g + '</svg>';
+  }
+  function viewReport(id) {
+    if (!org) return go('/login?next=' + encodeURIComponent('/e/' + id + '/report'), true);
+    header(); setNav('events'); loading();
+    api('GET', '/events/' + id + '/report').then(function (j) {
+      var e = j.event, T = {}, cur = (j.types[0] || {}).currency || 'mxn';
+      j.types.forEach(function (t) { T[t.id] = t; t.sold = 0; t.amount = 0; t.orders = 0; t.scanned = 0; });
+      var paidTickets = 0, freeTickets = 0, gross = 0, buyers = 0;
+      j.orders.forEach(function (o) { var t = T[o[1]]; if (!t) return; t.sold += o[2]; t.amount += o[3]; t.orders++; if (t.free) freeTickets += o[2]; else { paidTickets += o[2]; gross += o[3]; buyers++; } });
+      j.scans.forEach(function (sc) { if (T[sc[1]]) T[sc[1]].scanned++; });
+      var guestPasses = 0; Object.keys(j.issued).forEach(function (k) { if (!T[k]) guestPasses += j.issued[k]; });
+      var scanned = j.scans.length, issued = Object.keys(j.issued).reduce(function (a, k) { return a + j.issued[k]; }, 0);
+      var fees = Math.round(gross * 0.10), iva = Math.round(gross * 16 / 116), net = gross - fees - iva;
+      var M = function (c) { return fmtMoney(c, cur); }, M0 = function (c) { return fmtMoney(Math.round(c / 100) * 100, cur).replace(/[.,]00$/, ''); };
+      var start = e.starts_at ? new Date(e.starts_at) : null;
+      var dateTxt = start && !isNaN(start) ? start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
+      // sales per day (paid tickets dark, invitations light), last 45 days of activity
+      var byDay = {}; j.orders.forEach(function (o) { var t = T[o[1]]; if (!t) return; var k = dayKey(utc(o[0])); byDay[k] = byDay[k] || { v: 0, v2: 0 }; if (t.free) byDay[k].v2 += o[2]; else byDay[k].v += o[2]; });
+      var keys = Object.keys(byDay).sort(), sales = [];
+      if (keys.length) {
+        var d0 = new Date(keys[0] + 'T12:00'), d1 = new Date(keys[keys.length - 1] + 'T12:00');
+        if (start && start > d1) d1 = new Date(dayKey(start) + 'T12:00');
+        if ((d1 - d0) / 864e5 > 45) d0 = new Date(d1.getTime() - 45 * 864e5);
+        for (var d = new Date(d0); d <= d1; d = new Date(d.getTime() + 864e5)) { var k = dayKey(d), b = byDay[k] || { v: 0, v2: 0 }; sales.push({ key: k, label: d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }), title: d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }), v: b.v, v2: b.v2 }); }
+      }
+      var peak = sales.reduce(function (a, x) { return x.v > (a ? a.v : 0) ? x : a; }, null); if (peak) peak.peak = true;
+      var evDay = start ? dayKey(start) : '', onDay = (byDay[evDay] || { v: 0 }).v;
+      // door arrivals per hour
+      var byHour = {}; j.scans.forEach(function (sc) { var dt = utc(sc[0]); var k = dayKey(dt) + ' ' + ('0' + dt.getHours()).slice(-2); byHour[k] = (byHour[k] || 0) + 1; });
+      var hk = Object.keys(byHour).sort(), door = [];
+      if (hk.length) { var h0 = new Date(hk[0].replace(' ', 'T') + ':00'), h1 = new Date(hk[hk.length - 1].replace(' ', 'T') + ':00'); for (var h = new Date(h0); h <= h1; h = new Date(h.getTime() + 36e5)) { var kk = dayKey(h) + ' ' + ('0' + h.getHours()).slice(-2); door.push({ label: ('0' + h.getHours()).slice(-2) + 'h', v: byHour[kk] || 0 }); } }
+      var dpeak = door.reduce(function (a, x) { return x.v > (a ? a.v : 0) ? x : a; }, null); if (dpeak) dpeak.peak = true;
+      var pct = function (a, b) { return b ? Math.round(a * 100 / b) + '%' : '—'; };
+      var catRows = j.types.filter(function (t) { return t.sold || t.capacity; });
+      var countries = (j.views.countries || []).filter(function (c) { return c.country; }).slice(0, 6), cmax = countries.length ? countries[0].n : 1;
+      var refs = (j.refs || []).filter(function (r) { return r.visits; });
+      var ins = [];
+      if (peak && peak.v) ins.push('Best sales day: <b>' + esc(peak.title) + '</b>, ' + peak.v + ' tickets.');
+      if (onDay) ins.push('<b>' + onDay + '</b> tickets sold on the day itself (' + pct(onDay, paidTickets) + ').');
+      if (issued) ins.push('<b>' + pct(scanned, issued) + '</b> of the tickets and passes were scanned at the door (' + scanned + ' of ' + issued + ').');
+      if (dpeak && dpeak.v) ins.push('Busiest hour at the door: <b>' + dpeak.label + '</b>, ' + dpeak.v + ' arrivals.');
+      if (j.views.total && buyers) ins.push('<b>' + (buyers * 100 / j.views.total).toFixed(1) + '%</b> of page visits ended in a purchase (' + buyers + ' orders, ' + j.views.total + ' visits).');
+      var h = '<div class="stack lg report">' +
+        '<div class="rp-head">' + (e.photo ? '<img src="' + esc(e.photo) + '" alt="">' : '') + '<div class="stack" style="gap:6px"><p class="sc"><a href="/e/' + esc(id) + '" class="noprint">← Event</a><span class="printonly">' + esc(j.org.name) + '</span> · Report</p><h1>' + esc(e.title) + '</h1>' +
+        '<p class="quiet">' + esc([dateTxt, [e.venue, e.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ')) + '</p>' +
+        '<p class="quiet small">Figures as of ' + esc(new Date().toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) + (eventOver(e) ? '' : ' · the event is not over yet') + '</p>' +
+        '<div class="acts noprint"><button class="btn small line" data-act="print">Print / PDF</button></div></div></div>' +
+        '<div class="rp-kpis">' +
+          '<div><b>' + scanned + '</b><span>At the door</span><i>' + (issued ? pct(scanned, issued) + ' show-up' : '') + '</i></div>' +
+          '<div><b>' + (paidTickets + freeTickets) + '</b><span>Tickets</span><i>' + paidTickets + ' sold · ' + freeTickets + ' invitations</i></div>' +
+          '<div><b>' + esc(M0(gross)) + '</b><span>Revenue</span><i>VAT included</i></div>' +
+          '<div><b>' + esc(M0(net)) + '</b><span>Net (estimate)</span><i>after fees and IVA</i></div>' +
+        '</div>' +
+        (ins.length ? '<div class="rp-insights">' + ins.map(function (x) { return '<p>' + x + '</p>'; }).join('') + '</div>' : '') +
+        '<section class="rp-sec"><h2>Tickets by category</h2><div class="recap">' + catRows.map(function (t) {
+          var w = t.capacity ? Math.min(100, Math.round(t.sold * 100 / t.capacity)) : 0;
+          return '<div class="rc-row"><div class="rc-top"><span class="rc-name">' + esc(t.name) + (t.secret ? ' <span class="tag">secret link</span>' : '') + '</span><span class="rc-rev">' + (t.free ? 'free' : esc(M(t.amount))) + '</span></div>' +
+            (t.capacity ? '<div class="rc-bar"><i style="width:' + w + '%"></i></div>' : '') +
+            '<div class="rc-meta"><span>' + t.sold + (t.capacity ? ' / ' + t.capacity : '') + (t.free ? ' invited' : ' sold · ' + esc(t.label)) + '</span><span>' + t.scanned + ' at the door' + (t.sold ? ' (' + pct(t.scanned, t.sold) + ')' : '') + '</span></div></div>';
+        }).join('') + (guestPasses ? '<div class="rc-row"><div class="rc-top"><span class="rc-name">Guestlist passes</span><span class="rc-rev">free</span></div><div class="rc-meta"><span>' + guestPasses + ' passes</span><span></span></div></div>' : '') + '</div></section>' +
+        (gross ? '<section class="rp-sec">' + breakdown((function () { var o = {}; o[cur] = gross; return o; })()) + '</section>' : '') +
+        (sales.length ? '<section class="rp-sec"><h2>Sales over time</h2>' + barsSvg(sales, { aria: 'Tickets per day', labels: 8 }) + '<p class="rp-legend"><i class="k1"></i> tickets sold <i class="k2"></i> invitations</p></section>' : '') +
+        (door.length ? '<section class="rp-sec"><h2>Arrivals at the door</h2>' + barsSvg(door, { aria: 'Arrivals per hour', labels: 12 }) + '</section>' : '') +
+        (j.views.total ? '<section class="rp-sec"><h2>Audience</h2><div class="rp-kpis small' + (j.guests.total ? '' : ' two') + '"><div><b>' + j.views.total + '</b><span>Page visits</span></div><div><b>' + buyers + '</b><span>Orders</span></div>' + (j.guests.total ? '<div><b>' + j.guests.confirmed + '</b><span>RSVPs confirmed</span><i>' + j.guests.people + ' people</i></div>' : '') + '</div>' +
+          (countries.length ? '<div class="rp-countries">' + countries.map(function (c) { return '<div><span>' + esc(c.country) + '</span><i style="width:' + Math.max(2, Math.round(c.n * 100 / cmax)) + '%"></i><b>' + c.n + '</b></div>'; }).join('') + '</div>' : '') + '</section>' : '') +
+        (refs.length ? '<section class="rp-sec"><h2>Referral links</h2><div class="list">' + refs.map(function (r) {
+          var t = 0, a = 0; j.orders.forEach(function (o) { if (o[4] === r.code) { t += o[2]; a += o[3]; } });
+          return '<div class="item"><span class="main"><span class="t">' + esc(r.label) + '</span><span class="m">' + r.visits + ' visits · ' + t + ' tickets' + (a ? ' · ' + esc(M(a)) : '') + '</span></span></div>';
+        }).join('') + '</div></section>' : '') +
+        (j.refunded.orders ? '<p class="quiet small">Refunded or cancelled, not counted above: ' + j.refunded.orders + ' orders, ' + j.refunded.qty + ' tickets' + (j.refunded.amount ? ', ' + esc(j.refunded.amount) : '') + '.</p>' : '') +
+        '<p class="quiet small">Net = revenue − 10% commission and payment fees − IVA (16%, included in prices: revenue × 16/116). An estimate: the exact fees are in Stripe.</p>' +
+        '</div>';
+      main.innerHTML = h;
+    }).catch(showError);
+  }
   function viewScan(id) {
     if (!org) return go('/login?next=' + encodeURIComponent('/e/' + id + '/scan'), true);
     header(); stopScan();
@@ -757,6 +854,7 @@
       '<div class="stack"><p class="sc">' + (e.open ? 'Guestlist open' : 'Guestlist closed') + '</p><h1>' + esc(e.title) + '</h1>' +
       (e.starts_at ? '<p class="when">' + esc(whenLine(e)) + '</p>' : '') +
       ([e.venue, e.city].filter(Boolean).length ? '<p class="quiet">' + esc([e.venue, e.city].filter(Boolean).join(', ')) + '</p>' : '') + '</div>' +
+      (eventOver(e) ? '<a class="rp-banner" href="/e/' + esc(e.id) + '/report"><span class="sc">The event is over</span><b>See the report →</b><span class="quiet small">Attendance, sales by category, revenue, arrivals at the door, audience.</span></a>' : '') +
       '<div class="box"><span class="sc">Link for your guests</span><span class="linkline">' + esc(url.replace(/^https?:\/\//, '')) + '</span>' +
       '<div class="acts"><button class="btn small" data-act="copylink" data-id="' + esc(url) + '">Copy link</button>' +
       (navigator.share ? '<button class="btn small line" data-act="sharelink" data-id="' + esc(url) + '">Share…</button>' : '') +
@@ -1307,6 +1405,7 @@
     if (act === 'coverphoto') { var pl = formPhotos().filter(function (u) { return u !== id; }); pl.unshift(id); setFormPhotos(pl); return; }
     if (act === 'accounts') { accountsMenu(); return; }
     if (act === 'recapreload') { viewRecap(id); return; }
+    if (act === 'print') { window.print(); return; }
     if (act === 'apinew') { b.disabled = true; api('POST', '/tokens', { name: 'WhatsApp assistant' }).then(function (r) { b.disabled = false; loadTokens(r.token); }).catch(function (e) { b.disabled = false; say(e.message); }); return; }
     if (act === 'apidel') {
       if (b.getAttribute('data-sure') !== '1') { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to revoke'; return; }
@@ -1575,6 +1674,7 @@
     if ((m = /^\/e\/([a-z0-9]{4,40})\/edit$/.exec(p))) return viewEdit(m[1]);
     if ((m = /^\/e\/([a-z0-9]{4,40})\/scan$/.exec(p))) return viewScan(m[1]);
     if ((m = /^\/e\/([a-z0-9]{4,40})\/recap$/.exec(p))) return viewRecap(m[1]);
+    if ((m = /^\/e\/([a-z0-9]{4,40})\/report$/.exec(p))) return viewReport(m[1]);
     if ((m = /^\/tickets\/([A-Za-z0-9_-]{20,64})$/.exec(p))) return viewTickets(m[1]);
     if ((m = /^\/pass\/([A-Za-z0-9]{6,20})$/.exec(p))) return viewPass(m[1]);
     if (p === '/scan') return viewDoor();
