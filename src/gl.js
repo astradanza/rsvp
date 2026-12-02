@@ -742,29 +742,40 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 }
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
-async function seedOnce(env) {
-  if (!(await metaGet(env, 'seed_laventilla_2027b'))) {
-    await metaSet(env, 'seed_laventilla_2027b', new Date().toISOString());
-    try {
-    // Hacienda Astradanza · La Ventilla, Sat 13 March 2027 (save the date): flyer, 3 releases in MXN, tickets left hidden
+// Hacienda Astradanza · La Ventilla, Sat 13 March 2027 (save the date): flyer, 3 releases in MXN, tickets left hidden
+async function createLaVentilla(env) {
+  const steps = [];
+  try {
     const o = await env.DB.prepare("SELECT * FROM gl_orgs WHERE handle = 'astradanza'").first();
-    if (o && !(await env.DB.prepare("SELECT 1 FROM gl_events WHERE id = 'astradanza130327'").first())) {
-      // an older event that already has the address /laventilla keeps a dated one
-      const old = await env.DB.prepare("SELECT id, starts_at FROM gl_events WHERE org_id = ? AND (slug = 'laventilla' OR alias = 'laventilla')").bind(o.id).first();
-      if (old) await env.DB.prepare("UPDATE gl_events SET slug = ?, alias = CASE WHEN alias = 'laventilla' THEN '' ELSE alias END WHERE id = ?").bind('laventilla-' + String(old.starts_at || '').slice(0, 4), old.id).run();
-      let photos = '[]';
-      try {
-        const r = await env.ASSETS.fetch(new Request('https://rsvp.fm/gl/flyers/laventilla-2027.jpg'));
-        if (r.ok) { const img = code(16); await env.DB.prepare('INSERT INTO gl_images (id, org_id, mime, data) VALUES (?, ?, ?, ?)').bind(img, o.id, 'image/jpeg', new Uint8Array(await r.arrayBuffer())).run(); photos = JSON.stringify(['/api/img/' + img]); }
-      } catch {}
-      const id = 'astradanza130327';
-      await env.DB.prepare(`INSERT INTO gl_events (id, org_id, title, starts_at, ends_at, venue, city, details, plus_max, auto_confirm, open, listed, slug, photos, guest_invites, meta_title, tix_releases, show_left)
-        VALUES (?, ?, 'Hacienda Astradanza', '2027-03-13T14:00', '', 'La Ventilla', 'San Luis Potosí, Mexico', ?, 0, 1, 1, 1, 'laventilla', ?, 0, 'March 13th - Hacienda Astradanza - La Ventilla, San Luis Potosí', 1, 0)`)
-        .bind(id, o.id, 'The Wizards are back in La Ventilla for an extra long Astradanza... more information to come soon, save the date!', photos).run();
-      for (const [name, price] of [['First Release', 60000], ['Second Release', 80000], ['Third Release', 100000]])
-        await env.DB.prepare("INSERT INTO gl_ticket_types (event_id, name, price, currency, capacity) VALUES (?, ?, ?, 'mxn', 0)").bind(id, name, price).run();
-    }
-    } catch (err) { await mailAdmin(env, 'Seed La Ventilla failed', String(err && err.stack || err)).catch(() => {}); }
+    if (!o) return { error: 'no astradanza account' };
+    const id = 'astradanza130327';
+    const has = await env.DB.prepare('SELECT id, slug, org_id FROM gl_events WHERE id = ?').bind(id).first();
+    if (has) return { exists: true, event: has };
+    // an older event that already has the address /laventilla keeps a dated one
+    const old = await env.DB.prepare("SELECT id, starts_at FROM gl_events WHERE org_id = ? AND (slug = 'laventilla' OR alias = 'laventilla')").bind(o.id).first();
+    if (old) { await env.DB.prepare("UPDATE gl_events SET slug = ?, alias = CASE WHEN alias = 'laventilla' THEN '' ELSE alias END WHERE id = ?").bind('laventilla-' + (String(old.starts_at || '').slice(0, 4) || old.id), old.id).run(); steps.push('moved older ' + old.id); }
+    let photos = '[]';
+    try {
+      const r = await env.ASSETS.fetch(new Request('https://rsvp.fm/gl/flyers/laventilla-2027.jpg'));
+      steps.push('flyer ' + r.status);
+      if (r.ok) { const img = code(16); await env.DB.prepare('INSERT INTO gl_images (id, org_id, mime, data) VALUES (?, ?, ?, ?)').bind(img, o.id, 'image/jpeg', new Uint8Array(await r.arrayBuffer())).run(); photos = JSON.stringify(['/api/img/' + img]); }
+    } catch (e) { steps.push('flyer error ' + e.message); }
+    await env.DB.prepare(`INSERT INTO gl_events (id, org_id, title, starts_at, ends_at, venue, city, details, plus_max, auto_confirm, open, listed, slug, photos, guest_invites, meta_title, tix_releases, show_left)
+      VALUES (?, ?, 'Hacienda Astradanza', '2027-03-13T14:00', '', 'La Ventilla', 'San Luis Potosí, Mexico', ?, 0, 1, 1, 1, 'laventilla', ?, 0, 'March 13th - Hacienda Astradanza - La Ventilla, San Luis Potosí', 1, 0)`)
+      .bind(id, o.id, 'The Wizards are back in La Ventilla for an extra long Astradanza... more information to come soon, save the date!', photos).run();
+    steps.push('event');
+    for (const [name, price] of [['First Release', 60000], ['Second Release', 80000], ['Third Release', 100000]])
+      await env.DB.prepare("INSERT INTO gl_ticket_types (event_id, name, price, currency, capacity) VALUES (?, ?, ?, 'mxn', 0)").bind(id, name, price).run();
+    steps.push('tickets');
+    return { created: true, id, steps };
+  } catch (e) { return { error: String(e && e.stack || e), steps }; }
+}
+
+async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_laventilla_2027c'))) {
+    await metaSet(env, 'seed_laventilla_2027c', new Date().toISOString());
+    const r = await createLaVentilla(env);
+    if (r.error) await mailAdmin(env, 'Seed La Ventilla failed', r.error).catch(() => {});
   }
   if (!(await metaGet(env, 'seed_split_demo_astradanza'))) {
     await metaSet(env, 'seed_split_demo_astradanza', new Date().toISOString());
@@ -1134,6 +1145,11 @@ async function api(request, env, url, ctx) {
       return json({ beta: ok ? 1 : -1 });
     }
     return json({ name: o.name, handle: o.handle, email: o.email, beta: Number(o.beta) || 0, requested_at: o.beta_req_at, answers: a, interests: BETA_Q.interests });
+  }
+  // Admin: create (or check) the La Ventilla 2027 event and say what happened
+  if (path === '/api/admin/laventilla' && method === 'GET') {
+    if (!org || !ADMINS.has(org.handle)) fail(404, 'Not found.');
+    return json(await createLaVentilla(env));
   }
   if (path === '/api/admin/hosts.csv' && method === 'GET') {
     if (!org || !ADMINS.has(org.handle)) fail(404, 'Not found.');
