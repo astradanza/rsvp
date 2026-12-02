@@ -31,6 +31,7 @@ const ADMINS = new Set(['astradanza']);
 // Beta features (paid tickets…): the rsvp.fm team's own account, and hosts approved after asking
 const BETA_Q = { events: ['1–3', '4–10', '11–25', '25+'], guests: ['Under 100', '100–300', '300–1000', '1000+'],
   interests: { tickets: 'Paid tickets', scanner: 'Door scanner', invites: 'Invitation links', referrals: 'Referral links' } };
+const EU = new Set(['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'GB', 'CH']);
 const isBeta = (o) => !!o && (ADMINS.has(o.handle) || Number(o.beta) === 1);
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{1,29}$/;
 
@@ -185,7 +186,7 @@ async function ensureSchema(env) {
   ]);
   await addColumns(env, 'gl_guests', [['consent', 'INTEGER NOT NULL DEFAULT 0'], ['names', "TEXT NOT NULL DEFAULT ''"], ['invite_code', 'TEXT'], ['msg_at', "TEXT NOT NULL DEFAULT ''"], ['via', 'INTEGER'], ['ref', "TEXT NOT NULL DEFAULT ''"], ['emails', "TEXT NOT NULL DEFAULT ''"], ['pass_sent', "TEXT NOT NULL DEFAULT ''"]]);
   await addColumns(env, 'gl_tickets', [['email', "TEXT NOT NULL DEFAULT ''"], ['guest_id', 'INTEGER']]);
-  await addColumns(env, 'gl_orders', [['ref', "TEXT NOT NULL DEFAULT ''"]]);
+  await addColumns(env, 'gl_orders', [['ref', "TEXT NOT NULL DEFAULT ''"], ['optin', 'INTEGER NOT NULL DEFAULT 0']]);
   await addColumns(env, 'gl_events', [['listed', 'INTEGER NOT NULL DEFAULT 1'], ['slug', 'TEXT'], ['photos', "TEXT NOT NULL DEFAULT '[]'"],
     ['msg_subject', "TEXT NOT NULL DEFAULT ''"], ['msg_text', "TEXT NOT NULL DEFAULT ''"], ['msg_at', "TEXT NOT NULL DEFAULT ''"], ['msg_auto', 'INTEGER NOT NULL DEFAULT 0'], ['msg_photo', "TEXT NOT NULL DEFAULT ''"], ['guest_invites', 'INTEGER NOT NULL DEFAULT 1'], ['tix_releases', 'INTEGER NOT NULL DEFAULT 0'], ['meta_title', "TEXT NOT NULL DEFAULT ''"], ['door_code', "TEXT NOT NULL DEFAULT ''"], ['show_left', 'INTEGER NOT NULL DEFAULT 1']]);
   await addColumns(env, 'gl_ticket_types', [['sale_ends', "TEXT NOT NULL DEFAULT ''"], ['access_code', "TEXT NOT NULL DEFAULT ''"]]);
@@ -503,7 +504,7 @@ async function fulfillOrder(env, order, later) {
   if (prev) await env.DB.prepare(`UPDATE gl_guests SET status = 'confirmed', plus = MAX(plus, ?), updated_at = datetime('now') WHERE id = ?`).bind(Math.min(order.qty - 1, 9), prev.id).run();
   else await env.DB.prepare(`INSERT INTO gl_guests (event_id, name, email, plus, status, token, ref) VALUES (?, ?, ?, ?, 'confirmed', ?, ?)`).bind(e.id, order.name, order.email, Math.min(order.qty - 1, 9), token(), order.ref || '').run();
   // Ticket holders join the host's community (no marketing email without their consent; someone who left stays out)
-  await upsertContact(env, e.org_id, { email: order.email, name: order.name, status: 'member', source: 'tickets · ' + String(e.title).slice(0, 60), invited: true }).catch(() => {});
+  await upsertContact(env, e.org_id, { email: order.email, name: order.name, status: 'member', consent: order.optin ? true : undefined, source: 'tickets · ' + String(e.title).slice(0, 60), invited: true }).catch(() => {});
   const p = mailTickets(env, { event: e, org: o, order, count: order.qty, typeName: t ? t.name : 'Ticket', amount: money(order.amount, order.currency) })
     .then(() => mailAdmin(env, `Ticket sale: ${order.qty} × ${t ? t.name : 'ticket'} · ${e.title}`, `${order.name} (${order.email}) bought ${order.qty} × ${t ? t.name : 'ticket'} for ${e.title}: ${money(order.amount, order.currency)}.`));
   if (later) await later(p); else await p;
@@ -605,8 +606,8 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
     if (e.tix_releases && !t.access_code) { const me = (await eventTickets(env, e)).find((x) => x.id === t.id); if (!me || me.release === 'past') fail(409, 'This ticket is sold out. Reload the page.'); }
     if (t.capacity) { const sold = (await soldByType(env, e.id))[t.id] || 0; if (sold + qty > t.capacity) fail(409, t.capacity - sold > 0 ? `Only ${t.capacity - sold} left.` : 'Sold out.'); }
     const tk = token();
-    const o = await env.DB.prepare(`INSERT INTO gl_orders (token, event_id, type_id, qty, name, email, amount, currency, status, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?) RETURNING *`)
-      .bind(tk, e.id, t.id, qty, name, email, t.price * qty, t.currency, await refOf(env, e.id, b.ref)).first();
+    const o = await env.DB.prepare(`INSERT INTO gl_orders (token, event_id, type_id, qty, name, email, amount, currency, status, ref, optin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`)
+      .bind(tk, e.id, t.id, qty, name, email, t.price * qty, t.currency, await refOf(env, e.id, b.ref), b.optin ? 1 : 0).first();
     const evUrl = url.origin + (e.slug ? `/${e.org_handle}/${e.slug}` : `/${e.id}`);
     const s = await stripe(env, 'POST', '/checkout/sessions', {
       mode: 'payment', customer_email: email, client_reference_id: String(o.id),
@@ -1777,7 +1778,8 @@ async function api(request, env, url, ctx) {
       const updates = (await env.DB.prepare(`SELECT * FROM gl_updates WHERE event_id = ? ${insider ? '' : 'AND guests_only = 0'} ORDER BY id DESC LIMIT 50`).bind(e.id).all()).results;
       const tickets = isBeta({ handle: e.org_handle, beta: e.org_beta }) ? (await eventTickets(env, e, url.searchParams.get('k'))).filter((t) => t.active || e.tix_releases).map((t) => ({ ...t, sold: undefined, capacity: undefined, access_code: undefined })) : [];
       return json({
-        event: { ...shape, updates: updates.map(updateShape), tickets }, invite,
+        // EU visitors: the "keep me posted" box at checkout starts unticked (GDPR); elsewhere it starts ticked
+        event: { ...shape, updates: updates.map(updateShape), tickets, optin_default: !EU.has(String(request.cf && request.cf.country || '')) }, invite,
         mine: mine ? { name: mine.name, email: mine.email, plus: mine.plus, names: namesOf(mine), emails: String(mine.emails || '').split('\n').map((x) => x.trim()),
           slots: mine.invite_code ? ((await env.DB.prepare('SELECT slots FROM gl_invites WHERE code = ?').bind(mine.invite_code).first()) || {}).slots || namesOf(mine).length + 1 : 0,
           locked: !!mine.pass_sent, invite_code: mine.invite_code || '', status: mine.status, consent: !!mine.consent, ref: e.guest_invites ? guestRef(mine) : '', has_account: !!person || !!(await env.DB.prepare('SELECT 1 FROM gl_people WHERE email = ?').bind(mine.email).first()) } : null,

@@ -288,6 +288,7 @@
       '<input name="qty" value="1" inputmode="numeric" readonly aria-label="Number of tickets"><button type="button" class="step" data-act="qtystep" data-id="1" aria-label="One more">+</button></div></div>' +
       '<label><span>Full name</span><input name="name" required autocomplete="name" value="' + esc(person ? person.name : '') + '"></label>' +
       '<label><span>Email</span><input name="email" type="email" required autocomplete="email" value="' + esc(person ? person.email : '') + '"><small class="quiet">Your QR codes are sent there.</small></label>' +
+      '<label class="check"><input type="checkbox" name="optin"' + (e.optin_default === false ? '' : ' checked') + '><span>Keep me posted about ' + esc(e.host ? e.host.name : 'the organizer') + '\'s next events</span></label>' +
       '<div class="buy-total"><span class="bt-calc" id="bt-calc"></span><span class="bt-sum" id="bt-sum"></span></div>' +
       '<p class="err" hidden></p><button class="btn wide" type="submit">Pay · Apple Pay or card</button>' +
       '<p class="quiet small center">Secure payment by Stripe. One QR code per ticket.</p></form></div>';
