@@ -758,7 +758,7 @@ async function createLaVentilla(env) {
     if (old) { await env.DB.prepare("UPDATE gl_events SET slug = ?, alias = CASE WHEN alias = 'laventilla' THEN '' ELSE alias END WHERE id = ?").bind('laventilla-' + (String(old.starts_at || '').slice(0, 4) || old.id), old.id).run(); steps.push('moved older ' + old.id); }
     let photos = '[]';
     try {
-      const r = await env.ASSETS.fetch(new Request('https://rsvp.fm/gl/flyers/laventilla-2027.jpg'));
+      const r = await env.ASSETS.fetch(new Request('https://rsvp.fm/gl/flyers/laventilla-2027-v2.jpg'));
       steps.push('flyer ' + r.status);
       if (r.ok) { const img = code(16); await env.DB.prepare('INSERT INTO gl_images (id, org_id, mime, data) VALUES (?, ?, ?, ?)').bind(img, o.id, 'image/jpeg', new Uint8Array(await r.arrayBuffer())).run(); photos = JSON.stringify(['/api/img/' + img]); }
     } catch (e) { steps.push('flyer error ' + e.message); }
@@ -774,6 +774,21 @@ async function createLaVentilla(env) {
 }
 
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_laventilla_flyer_v2'))) {
+    await metaSet(env, 'seed_laventilla_flyer_v2', new Date().toISOString());
+    // La Ventilla: the flyer with the right year (2027)
+    try {
+      const e = await env.DB.prepare("SELECT * FROM gl_events WHERE id = 'astradanza130327'").first();
+      const r = e ? await env.ASSETS.fetch(new Request('https://rsvp.fm/gl/flyers/laventilla-2027-v2.jpg')) : null;
+      if (e && r && r.ok) {
+        const img = code(16);
+        await env.DB.prepare('INSERT INTO gl_images (id, org_id, mime, data) VALUES (?, ?, ?, ?)').bind(img, e.org_id, 'image/jpeg', new Uint8Array(await r.arrayBuffer())).run();
+        const old = photosOf(e);
+        await env.DB.prepare('UPDATE gl_events SET photos = ? WHERE id = ?').bind(JSON.stringify(['/api/img/' + img].concat(old.slice(1))), e.id).run();
+        if (old[0]) await env.DB.prepare('DELETE FROM gl_images WHERE id = ?').bind(String(old[0]).split('/').pop()).run();
+      }
+    } catch (err) { await mailAdmin(env, 'La Ventilla flyer update failed', String(err && err.stack || err)).catch(() => {}); }
+  }
   if (!(await metaGet(env, 'seed_buyers_to_community'))) {
     await metaSet(env, 'seed_buyers_to_community', new Date().toISOString());
     // Everyone who already holds tickets joins the host's community (same rule as new orders)
