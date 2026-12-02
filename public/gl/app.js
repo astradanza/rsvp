@@ -162,7 +162,7 @@
   }
   function setNav(name) { Array.prototype.forEach.call(hdr.querySelectorAll('[data-nav]'), function (a) { a.classList.toggle('on', a.getAttribute('data-nav') === name); }); }
   // Host side only: a small tagline that ripples at the bottom while a page loads
-  var TAGLINE = 'running spontaneous ventures properly';
+  var TAGLINE = 'reliable selection of venues & promoters';
   function loading() {
     var tag = org && hdrKind !== 'guest' ? '<div class="tagline" aria-hidden="true">' + TAGLINE.split('').map(function (ch, i) {
       return '<span style="animation-delay:' + (i * 45) + 'ms">' + (ch === ' ' ? '&nbsp;' : esc(ch)) + '</span>';
