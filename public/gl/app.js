@@ -227,7 +227,8 @@
       var st = j.stripe.connected ? (j.stripe.mode === 'live' ? '' : '<p class="small"><span class="tag">test mode</span> Payments are simulated: use the card 4242 4242 4242 4242.</p>') :
         '<p class="small"><span class="tag">not connected</span> Add your Stripe secret key to the Worker to sell (see the setup notes).</p>';
       var h = '<div class="box"><span class="sc">Tickets <span class="tag">beta</span></span>' + st +
-        '<label class="check"><input type="checkbox" data-act="tixreleases"' + (j.releases ? ' checked' : '') + '><span>Sell in releases<small>One ticket on sale at a time, in this order. The next opens when one sells out or you stop it.</small></span></label>';
+        '<label class="check"><input type="checkbox" data-act="tixreleases"' + (j.releases ? ' checked' : '') + '><span>Sell in releases<small>One ticket on sale at a time, in this order. The next opens when one sells out or you stop it.</small></span></label>' +
+        '<label class="check"><input type="checkbox" data-act="tixshowleft"' + (j.show_left ? ' checked' : '') + '><span>Show how many tickets are left<small>Off: buyers only see when a ticket is sold out.</small></span></label>';
       if (j.types.length) {
         h += '<div class="stats"><div class="stat"><b>' + j.tickets + '</b><span>Sold</span></div><div class="stat"><b>' + j.checked_in + '</b><span>Checked in</span></div><div class="stat"><b style="font-size:20px">' + esc(j.revenue || '0') + '</b><span>Revenue</span></div></div>';
         h += '<div class="list">' + j.types.map(function (t) {
@@ -1624,6 +1625,7 @@
       api('DELETE', '/events/' + current.event.id + '/refs/' + id).then(loadRefs).catch(function (e) { say(e.message); }); return;
     }
     if (act === 'qtystep') { var qf = document.getElementById('f-buy'), qi = qf.elements.namedItem('qty'); qi.value = (parseInt(qi.value, 10) || 1) + parseInt(id, 10); buyTotal(buyEv); return; }
+    if (act === 'tixshowleft') { api('PATCH', '/events/' + current.event.id + '/tickets/showleft', { on: b.checked }).then(loadTix).catch(function (e) { say(e.message); }); return; }
     if (act === 'tixreleases') { api('PATCH', '/events/' + current.event.id + '/tickets/releases', { on: b.checked }).then(loadTix).catch(function (e) { say(e.message); }); return; }
     if (act === 'tixactive') { api('PATCH', '/events/' + current.event.id + '/tickets/' + id, { active: b.getAttribute('data-on') !== '1' }).then(loadTix).catch(function (e) { say(e.message); }); return; }
     if (act === 'tixdel') { api('DELETE', '/events/' + current.event.id + '/tickets/' + id).then(loadTix).catch(function (e) { say(e.message); }); return; }

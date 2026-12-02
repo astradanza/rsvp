@@ -187,7 +187,7 @@ async function ensureSchema(env) {
   await addColumns(env, 'gl_tickets', [['email', "TEXT NOT NULL DEFAULT ''"], ['guest_id', 'INTEGER']]);
   await addColumns(env, 'gl_orders', [['ref', "TEXT NOT NULL DEFAULT ''"]]);
   await addColumns(env, 'gl_events', [['listed', 'INTEGER NOT NULL DEFAULT 1'], ['slug', 'TEXT'], ['photos', "TEXT NOT NULL DEFAULT '[]'"],
-    ['msg_subject', "TEXT NOT NULL DEFAULT ''"], ['msg_text', "TEXT NOT NULL DEFAULT ''"], ['msg_at', "TEXT NOT NULL DEFAULT ''"], ['msg_auto', 'INTEGER NOT NULL DEFAULT 0'], ['msg_photo', "TEXT NOT NULL DEFAULT ''"], ['guest_invites', 'INTEGER NOT NULL DEFAULT 1'], ['tix_releases', 'INTEGER NOT NULL DEFAULT 0'], ['meta_title', "TEXT NOT NULL DEFAULT ''"], ['door_code', "TEXT NOT NULL DEFAULT ''"]]);
+    ['msg_subject', "TEXT NOT NULL DEFAULT ''"], ['msg_text', "TEXT NOT NULL DEFAULT ''"], ['msg_at', "TEXT NOT NULL DEFAULT ''"], ['msg_auto', 'INTEGER NOT NULL DEFAULT 0'], ['msg_photo', "TEXT NOT NULL DEFAULT ''"], ['guest_invites', 'INTEGER NOT NULL DEFAULT 1'], ['tix_releases', 'INTEGER NOT NULL DEFAULT 0'], ['meta_title', "TEXT NOT NULL DEFAULT ''"], ['door_code', "TEXT NOT NULL DEFAULT ''"], ['show_left', 'INTEGER NOT NULL DEFAULT 1']]);
   await addColumns(env, 'gl_ticket_types', [['sale_ends', "TEXT NOT NULL DEFAULT ''"], ['access_code', "TEXT NOT NULL DEFAULT ''"]]);
   await addColumns(env, 'gl_events', [['alias', "TEXT NOT NULL DEFAULT ''"]]);
   await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS gl_orgs_handle ON gl_orgs(handle)').run();
@@ -485,6 +485,8 @@ async function eventTickets(env, e, key, all) {
     let seen = false;
     open.forEach((t) => { t.release = t === cur ? 'current' : seen ? 'next' : 'past'; if (t === cur) seen = true; });
   }
+  // The host can hide how many tickets are left (sold out still shows)
+  if (!all && Number(e.show_left) === 0) list.forEach((t) => { if (t.left) t.left = null; });
   return list;
 }
 // Paid: make the tickets (once), put the buyer on the guestlist, email the QR link
@@ -643,7 +645,7 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
     const orders = (await env.DB.prepare(`SELECT * FROM gl_orders WHERE event_id = ? AND status = 'paid' ORDER BY id DESC`).bind(e.id).all()).results;
     const { n, inn } = await env.DB.prepare('SELECT COUNT(*) AS n, SUM(checked_in_at IS NOT NULL) AS inn FROM gl_tickets WHERE event_id = ?').bind(e.id).first();
     const totals = {}; orders.forEach((o) => { totals[o.currency] = (totals[o.currency] || 0) + o.amount; });
-    return json({ releases: !!e.tix_releases, types: await eventTickets(env, e, '', true), orders: orders.map(orderShape), tickets: n || 0, checked_in: inn || 0,
+    return json({ releases: !!e.tix_releases, show_left: Number(e.show_left) !== 0, types: await eventTickets(env, e, '', true), orders: orders.map(orderShape), tickets: n || 0, checked_in: inn || 0,
       revenue: Object.entries(totals).map(([c, v]) => money(v, c)).join(' + '), stripe: { connected: !!env.STRIPE_SECRET_KEY, mode: stripeMode(env) } });
   }
   // Free invitations from the host: a hidden 0-price ticket type, QR codes by email (from <handle>@rsvp.fm)
@@ -697,6 +699,11 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
       `${o.name} (${o.email}): ${o.qty} ticket${o.qty > 1 ? 's' : ''}, ${money(o.amount, o.currency)}${status === 'refunded' ? ' refunded to the card' : ' (free) cancelled'}. Their QR codes no longer work.`));
     return json({ ok: true, status, amount: money(o.amount, o.currency), refund: refund ? refund.status : null, used: used.n || 0 });
   }
+  if (seg[2] === 'tickets' && seg[3] === 'showleft' && method === 'PATCH') {
+    const b = await body(request);
+    await env.DB.prepare('UPDATE gl_events SET show_left = ? WHERE id = ?').bind(b.on ? 1 : 0, e.id).run();
+    return json({ ok: true });
+  }
   if (seg[2] === 'tickets' && seg[3] === 'releases' && method === 'PATCH') {
     const b = await body(request);
     await env.DB.prepare('UPDATE gl_events SET tix_releases = ? WHERE id = ?').bind(b.on ? 1 : 0, e.id).run();
@@ -736,6 +743,24 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_laventilla_2027'))) {
+    await metaSet(env, 'seed_laventilla_2027', new Date().toISOString());
+    // Hacienda Astradanza · La Ventilla, Sat 13 March 2027 (save the date): flyer, 3 releases in MXN, tickets left hidden
+    const o = await env.DB.prepare("SELECT * FROM gl_orgs WHERE handle = 'astradanza'").first();
+    if (o && !(await env.DB.prepare("SELECT 1 FROM gl_events WHERE org_id = ? AND slug = 'laventilla'").bind(o.id).first())) {
+      let photos = '[]';
+      try {
+        const r = await env.ASSETS.fetch(new Request('https://rsvp.fm/gl/flyers/laventilla-2027.jpg'));
+        if (r.ok) { const img = code(16); await env.DB.prepare('INSERT INTO gl_images (id, org_id, mime, data) VALUES (?, ?, ?, ?)').bind(img, o.id, 'image/jpeg', new Uint8Array(await r.arrayBuffer())).run(); photos = JSON.stringify(['/api/img/' + img]); }
+      } catch {}
+      const id = 'astradanza130327';
+      await env.DB.prepare(`INSERT INTO gl_events (id, org_id, title, starts_at, ends_at, venue, city, details, plus_max, auto_confirm, open, listed, slug, photos, guest_invites, meta_title, tix_releases, show_left)
+        VALUES (?, ?, 'Hacienda Astradanza', '2027-03-13T14:00', '', 'La Ventilla', 'San Luis Potosí, Mexico', ?, 0, 1, 1, 1, 'laventilla', ?, 0, 'March 13th - Hacienda Astradanza - La Ventilla, San Luis Potosí', 1, 0)`)
+        .bind(id, o.id, 'The Wizards are back in La Ventilla for an extra long Astradanza... more information to come soon, save the date!', photos).run();
+      for (const [name, price] of [['First Release', 60000], ['Second Release', 80000], ['Third Release', 100000]])
+        await env.DB.prepare("INSERT INTO gl_ticket_types (event_id, name, price, currency, capacity) VALUES (?, ?, ?, 'mxn', 0)").bind(id, name, price).run();
+    }
+  }
   if (!(await metaGet(env, 'seed_split_demo_astradanza'))) {
     await metaSet(env, 'seed_split_demo_astradanza', new Date().toISOString());
     // Revenue Splitter simulation: a link-only test event for Astradanza with a ready demo pool
