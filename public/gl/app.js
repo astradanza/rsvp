@@ -133,7 +133,7 @@
   function header(kind) {
     hdrKind = kind || '';
     var h = '<a class="wordmark" href="/">rsvp<em>.fm</em></a>';
-    if (kind === 'guest') h += person ? '<nav class="nav"><a href="/me" data-nav="me">Feed</a></nav>' : '<span class="sc">Guestlist</span>';
+    if (kind === 'guest') h += person ? '<nav class="nav"><a href="/me" data-nav="me">Feed</a></nav>' : '';
     else if (org) h += '<nav class="nav"><a href="/" data-nav="events">Events</a><a href="/community" data-nav="community">Community</a><a href="/account" data-nav="account">Page</a></nav>';
     else if (person) h += '<nav class="nav"><a href="/me" data-nav="me">Feed</a></nav>';
     else h += '<nav class="nav"><a href="/login">Log in</a></nav>';
@@ -1268,7 +1268,7 @@
         else if (j.has_news && j.my_status !== 'member') h += '<p class="quiet small center">' + esc(o.name) + ' shares news with their community.</p>';
         if (j.my_status === 'member') h += '<div class="card"><p class="sc">Community</p><h2>You\'re in.</h2><p class="quiet small">' + esc(o.name) + '\'s next invitations land in <a href="/me">My invitations</a>.</p><div class="acts"><button class="link small" data-act="leave" data-id="' + esc(o.handle) + '">Leave community</button></div></div>' + pushBox({});
         else if (j.my_status === 'requested') h += '<div class="card"><p class="sc">Community</p><h2>Your request is in.</h2><p class="quiet small">' + esc(o.name) + ' confirms who joins. Once you\'re in, their next invitations land in <a href="/me">My invitations</a>.</p></div>';
-        else if (!j.is_owner) h += '<div class="stack"><h3>Keep me posted</h3><p class="quiet small">Be the first to hear about ' + esc(o.name) + '\'s next guestlists.' + (o.join === 'approval' && !j.invited ? ' ' + esc(o.name) + ' confirms who joins.' : '') + '</p>' + joinForm(o, o.join === 'approval' && !j.invited ? 'ask' : 'post', i) + '</div>';
+        else if (!j.is_owner) h += '<div class="stack"><h3>Keep me posted</h3><p class="quiet small">Be the first to hear about ' + esc(o.name) + '\'s next events.' + (o.join === 'approval' && !j.invited ? ' ' + esc(o.name) + ' confirms who joins.' : '') + '</p>' + joinForm(o, o.join === 'approval' && !j.invited ? 'ask' : 'post', i) + '</div>';
       } else if (j.my_status === 'requested') {
         h += '<div class="card"><p class="sc">By invitation</p><h2>Your request is in.</h2><p class="quiet small">' + esc(o.name) + ' will let you in. You\'ll find their events in <a href="/me">My invitations</a>.</p></div>';
       } else {
