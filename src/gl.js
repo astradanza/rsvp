@@ -743,11 +743,15 @@ async function ticketsApi({ request, env, url, method, path, seg, org, person, l
 
 // One-off: events Daniel asked for while the site had no other way in. Each runs once (gl_meta), never again even if the event is deleted.
 async function seedOnce(env) {
-  if (!(await metaGet(env, 'seed_laventilla_2027'))) {
-    await metaSet(env, 'seed_laventilla_2027', new Date().toISOString());
+  if (!(await metaGet(env, 'seed_laventilla_2027b'))) {
+    await metaSet(env, 'seed_laventilla_2027b', new Date().toISOString());
+    try {
     // Hacienda Astradanza · La Ventilla, Sat 13 March 2027 (save the date): flyer, 3 releases in MXN, tickets left hidden
     const o = await env.DB.prepare("SELECT * FROM gl_orgs WHERE handle = 'astradanza'").first();
-    if (o && !(await env.DB.prepare("SELECT 1 FROM gl_events WHERE org_id = ? AND slug = 'laventilla'").bind(o.id).first())) {
+    if (o && !(await env.DB.prepare("SELECT 1 FROM gl_events WHERE id = 'astradanza130327'").first())) {
+      // an older event that already has the address /laventilla keeps a dated one
+      const old = await env.DB.prepare("SELECT id, starts_at FROM gl_events WHERE org_id = ? AND (slug = 'laventilla' OR alias = 'laventilla')").bind(o.id).first();
+      if (old) await env.DB.prepare("UPDATE gl_events SET slug = ?, alias = CASE WHEN alias = 'laventilla' THEN '' ELSE alias END WHERE id = ?").bind('laventilla-' + String(old.starts_at || '').slice(0, 4), old.id).run();
       let photos = '[]';
       try {
         const r = await env.ASSETS.fetch(new Request('https://rsvp.fm/gl/flyers/laventilla-2027.jpg'));
@@ -760,6 +764,7 @@ async function seedOnce(env) {
       for (const [name, price] of [['First Release', 60000], ['Second Release', 80000], ['Third Release', 100000]])
         await env.DB.prepare("INSERT INTO gl_ticket_types (event_id, name, price, currency, capacity) VALUES (?, ?, ?, 'mxn', 0)").bind(id, name, price).run();
     }
+    } catch (err) { await mailAdmin(env, 'Seed La Ventilla failed', String(err && err.stack || err)).catch(() => {}); }
   }
   if (!(await metaGet(env, 'seed_split_demo_astradanza'))) {
     await metaSet(env, 'seed_split_demo_astradanza', new Date().toISOString());
