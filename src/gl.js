@@ -502,6 +502,8 @@ async function fulfillOrder(env, order, later) {
   const prev = await env.DB.prepare('SELECT * FROM gl_guests WHERE event_id = ? AND email = ?').bind(e.id, order.email).first();
   if (prev) await env.DB.prepare(`UPDATE gl_guests SET status = 'confirmed', plus = MAX(plus, ?), updated_at = datetime('now') WHERE id = ?`).bind(Math.min(order.qty - 1, 9), prev.id).run();
   else await env.DB.prepare(`INSERT INTO gl_guests (event_id, name, email, plus, status, token, ref) VALUES (?, ?, ?, ?, 'confirmed', ?, ?)`).bind(e.id, order.name, order.email, Math.min(order.qty - 1, 9), token(), order.ref || '').run();
+  // Ticket holders join the host's community (no marketing email without their consent; someone who left stays out)
+  await upsertContact(env, e.org_id, { email: order.email, name: order.name, status: 'member', source: 'tickets · ' + String(e.title).slice(0, 60), invited: true }).catch(() => {});
   const p = mailTickets(env, { event: e, org: o, order, count: order.qty, typeName: t ? t.name : 'Ticket', amount: money(order.amount, order.currency) })
     .then(() => mailAdmin(env, `Ticket sale: ${order.qty} × ${t ? t.name : 'ticket'} · ${e.title}`, `${order.name} (${order.email}) bought ${order.qty} × ${t ? t.name : 'ticket'} for ${e.title}: ${money(order.amount, order.currency)}.`));
   if (later) await later(p); else await p;
@@ -772,6 +774,12 @@ async function createLaVentilla(env) {
 }
 
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_buyers_to_community'))) {
+    await metaSet(env, 'seed_buyers_to_community', new Date().toISOString());
+    // Everyone who already holds tickets joins the host's community (same rule as new orders)
+    const rows = (await env.DB.prepare(`SELECT o.email, MAX(o.name) AS name, e.org_id, MAX(e.title) AS title FROM gl_orders o JOIN gl_events e ON e.id = o.event_id WHERE o.status = 'paid' GROUP BY o.email, e.org_id`).all()).results;
+    for (const r of rows) await upsertContact(env, r.org_id, { email: String(r.email).toLowerCase(), name: r.name, status: 'member', source: 'tickets · ' + String(r.title).slice(0, 60), invited: true }).catch(() => {});
+  }
   if (!(await metaGet(env, 'seed_laventilla_2027c'))) {
     await metaSet(env, 'seed_laventilla_2027c', new Date().toISOString());
     const r = await createLaVentilla(env);
