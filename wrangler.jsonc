@@ -20,7 +20,7 @@
   "triggers": { "crons": ["0 16 * * *"] },
   // Who gets the admin emails (new accounts, daily recap); several addresses: comma-separated
   "vars": {
-    "ADMIN_EMAIL": "daniel@astradanza.com",
+    "ADMIN_EMAIL": "daniel+rsvp@astradanza.com",
     // Revenue Splitter simulation: "on" shows it to the admin accounts and to the handles in SPLITTER_TEAM (comma-separated)
     "REVENUE_SPLITTER": "on",
     "SPLITTER_TEAM": ""
@@ -29,7 +29,7 @@
   // Worker Previews (branch builds): same settings, the Revenue Splitter simulation on
   "previews": {
     "vars": {
-      "ADMIN_EMAIL": "daniel@astradanza.com",
+      "ADMIN_EMAIL": "daniel+rsvp@astradanza.com",
       "REVENUE_SPLITTER": "on",
       "SPLITTER_TEAM": ""
     },
