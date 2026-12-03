@@ -775,6 +775,47 @@ async function createLaVentilla(env) {
 }
 
 async function seedOnce(env) {
+  if (!(await metaGet(env, 'seed_phantas_miami_boat_msg'))) {
+    await metaSet(env, 'seed_phantas_miami_boat_msg', new Date().toISOString());
+    // Dec 3: message to every RSVP of Phantasmagoria Miami (also sent to anyone who RSVPs afterwards)
+    try {
+      const evs = (await env.DB.prepare(`SELECT e.* FROM gl_events e JOIN gl_orgs o ON o.id = e.org_id
+        WHERE (e.title LIKE '%hantasmagoria%' OR o.handle LIKE '%phantas%' OR o.name LIKE '%hantasmagoria%') AND (e.title LIKE '%iami%' OR e.city LIKE '%iami%' OR e.venue LIKE '%iami%')
+        AND e.starts_at >= '2026-12-01' AND e.starts_at < '2026-12-06'`).all()).results;
+      if (evs.length !== 1) {
+        await mailAdmin(env, 'Phantasmagoria Miami message NOT sent', `Found ${evs.length} matching events: ` + evs.map((x) => x.id + ' ' + x.title + ' ' + x.starts_at).join(' | '));
+      } else {
+        const e = evs[0];
+        const org = await env.DB.prepare('SELECT * FROM gl_orgs WHERE id = ?').bind(e.org_id).first();
+        const subject = 'Today: our boat ride · gathering from 6:00 PM';
+        const text = `Dear Community,
+
+We are happy to see you today, December 3rd, for our boat ride!
+
+Please note: travel time to the boat can be longer due to heavy traffic.
+
+Gathering from 6:00 PM
+Exuma - Island Garden Marina
+password at the gate : Phantasmagoria
+We leave at 7:00 PM sharp — no excuses
+
+We will be back in the city around 2:00 AM or after.
+
+See you there, with love.
+Phantasmagoria`;
+        const guests = (await env.DB.prepare(`SELECT * FROM gl_guests WHERE event_id = ? AND status != 'declined' AND email NOT IN (SELECT email FROM gl_contacts WHERE org_id = ? AND status = 'left')`).bind(e.id, e.org_id).all()).results;
+        const at = new Date().toISOString();
+        await env.DB.prepare('UPDATE gl_events SET msg_subject = ?, msg_text = ?, msg_at = ?, msg_auto = 1 WHERE id = ?').bind(subject, text, at, e.id).run();
+        if (guests.length) await env.DB.batch(guests.map((g) => env.DB.prepare('UPDATE gl_guests SET msg_at = ? WHERE id = ?').bind(at, g.id)));
+        let sent = 0;
+        for (const g of guests) {
+          try { await mailMessage(env, { event: e, org, guest: g, subject, text }); sent++; } catch {}
+          await pushTo(env, g.email, { title: subject, body: text.slice(0, 140), url: (e.slug ? '/' + org.handle + '/' + e.slug : '/' + e.id) + '?t=' + encodeURIComponent(g.token), tag: 'msg-' + e.id }).catch(() => {});
+        }
+        await mailAdmin(env, `Phantasmagoria Miami: message sent to ${sent} guests`, `Event ${e.id} · ${e.title}. Sent ${sent} of ${guests.length} (all RSVPs except declined). New RSVPs today get it automatically. From ${org.handle}@rsvp.fm.`);
+      }
+    } catch (err) { await mailAdmin(env, 'Phantasmagoria Miami message failed', String(err && err.stack || err)).catch(() => {}); }
+  }
   if (!(await metaGet(env, 'seed_laventilla_flyer_v2'))) {
     await metaSet(env, 'seed_laventilla_flyer_v2', new Date().toISOString());
     // La Ventilla: the flyer with the right year (2027)
